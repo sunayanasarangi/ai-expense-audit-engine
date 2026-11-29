@@ -1,8 +1,10 @@
 //requireAuth Middleware to lock down /expenses routes so every expense belongs to the authenticated user:
 
+//import type { RequestHandler } from 'express';
 import { verifyToken } from '../utils/auth.js';
 
 export async function requireAuth(req, res, next) {
+  //export const requireAuth: RequestHandler = async (req, res, next) => {
   const authHeader = req.headers.authorization;
 
   if (!authHeader || !authHeader.startsWith('Bearer '))
