@@ -6,8 +6,8 @@
   "type": "module",
   "scripts": {
     "start": "node --env-file-if-exists=.env src/index.js",
-    "dev": "node --env-file-if-exists=.env --watch src/index.js",
-    "test": "node --env-file-if-exists=.env --test",
+    "dev": "tsx --env-file-if-exists=.env --watch src/index.js",
+    "test": "tsx --env-file-if-exists=.env --test",
     "test:watch": "node --env-file-if-exists=.env --test --watch",
     "lint": "eslint src/",
     "format": "prettier --write src/",
