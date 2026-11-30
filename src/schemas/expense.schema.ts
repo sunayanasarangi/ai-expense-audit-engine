@@ -1,6 +1,6 @@
 import * as z from 'zod';
 
-// TODO(Week-3 TS Migration): Add `as const` at the end of this array so Zod infers literal union types
+//Add `as const` at the end of this array so Zod infers literal union types
 
 export const AllowedCategories = [
   'Food',
@@ -10,7 +10,7 @@ export const AllowedCategories = [
   'Healthcare',
   'Shopping',
   'Other',
-];
+] as const;
 
 export const expenseSchema = z.object({
   title: z
@@ -32,13 +32,14 @@ export const expenseSchema = z.object({
     message: `Category must be one of ${AllowedCategories.join(', ')}`,
   }),
 
-  //[0] after .split('T') so .default(...) returns the 'YYYY-MM-DD' date string rather than an array!
   date: z.iso
     .date({ error: 'Date must be in YYYY-MM-DD format' })
     .optional()
-    .default(() => new Date().toISOString().split('T')[0]),
+    .default(() => new Date().toISOString().slice(0, 10)),
 
   merchant: z.string().trim().max(100).optional(),
 
   notes: z.string().trim().max(500).optional(),
 });
+
+export type CreateExpenseInput = z.infer<typeof expenseSchema>;

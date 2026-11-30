@@ -35,3 +35,6 @@ export const loginSchema = z.object({
     error: 'Password must be at least 8 characters long',
   }),
 });
+
+export type RegisterInput = z.infer<typeof registerSchema>;
+export type LoginInput = z.infer<typeof loginSchema>;
