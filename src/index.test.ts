@@ -1,16 +1,24 @@
 import { describe, it, before, after, mock } from 'node:test';
+import type { Server } from 'node:http';
+import type { Express } from 'express';
 import assert from 'node:assert/strict';
 
 //named exports, hence imported within curly braces
 import { validateSchema } from './middleware/validate.js';
 import { expenseSchema } from './schemas/expense.schema.js';
+import type { Request, Response, NextFunction } from 'express';
+import type { ExpenseRecord } from './db/schema.js';
+
+interface MockRequest {
+  body: Record<string, unknown>;
+}
 
 describe('Express V5 Server and Native Aysnc Error Handling', () => {
-  let server;
-  let baseUrl;
-  let app;
-  let aliceToken;
-  let aliceId;
+  let server: Server;
+  let baseUrl: string;
+  let app: Express;
+  let aliceToken: string;
+  let aliceId: string;
 
   // Start a server at port 0: (OS picks an available port automatically)
   before(async () => {
@@ -32,10 +40,12 @@ describe('Express V5 Server and Native Aysnc Error Handling', () => {
     const sqlitePush = await pushSQLiteSchema(schema, db);
     await sqlitePush.apply();
 
-    await new Promise((resolve) => {
+    await new Promise<void>((resolve) => {
       server = app.listen(0, () => {
-        const { port } = server.address();
-        baseUrl = `http://localhost:${port}`;
+        const address = server.address();
+        if (!address || typeof address === 'string')
+          throw new Error('Failed to get server port');
+        baseUrl = `http://localhost:${address.port}`;
         resolve();
       });
     });
@@ -43,8 +53,8 @@ describe('Express V5 Server and Native Aysnc Error Handling', () => {
 
   // Cleanly close the server after tests finish
   after(async () => {
-    await new Promise((resolve) => {
-      server.close(resolve);
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
     });
   });
 
@@ -173,7 +183,7 @@ describe('Express V5 Server and Native Aysnc Error Handling', () => {
       headers: { Authorization: `Bearer ${aliceToken}` },
     });
     assert.strictEqual(response.status, 200);
-    const body = await response.json();
+    const body = (await response.json()) as { data: ExpenseRecord[] };
     assert.ok(Array.isArray(body.data), 'Expected data to be an array');
     assert.ok(
       body.data.some((expense) => expense.title === 'Lunch'),
@@ -236,7 +246,7 @@ describe('Express V5 Server and Native Aysnc Error Handling', () => {
 
 describe('Zod Schema Validation', () => {
   it('Validates a correct expense object successfully', () => {
-    const req = {
+    const req: MockRequest = {
       body: {
         title: 'Lunch',
         amount: 12.5,
@@ -244,11 +254,15 @@ describe('Zod Schema Validation', () => {
       },
     };
 
-    const res = {};
+    const res = {} as Response;
 
     const next = mock.fn();
 
-    validateSchema(expenseSchema)(req, res, next);
+    validateSchema(expenseSchema)(
+      req as unknown as Request,
+      res,
+      next as unknown as NextFunction
+    );
 
     assert.strictEqual(
       next.mock.calls.length,
@@ -258,31 +272,41 @@ describe('Zod Schema Validation', () => {
     assert.strictEqual(req.body.title, 'Lunch');
     assert.strictEqual(req.body.amount, 12.5);
     assert.strictEqual(req.body.category, 'Food');
-    assert.match(req.body.date, /^\d{4}-\d{2}-\d{2}$/); // Default date is set
+    assert.match(String(req.body.date), /^\d{4}-\d{2}-\d{2}$/); // Default date is set
   });
 
   it('Fails validation for an incorrect expense object', () => {
-    const req = {
+    const req: MockRequest = {
       body: {
         title: '',
         amount: -5,
         category: 'InvalidCategory',
       },
     };
-    let statusCode = null;
-    let responseBody = null;
+    let statusCode: number | null = null;
+    interface ValidationErrorResponse {
+      error?: string;
+      details?: {
+        fieldErrors?: Record<string, string[] | undefined>;
+      };
+    }
+    let responseBody: ValidationErrorResponse = {};
     const res = {
-      status(code) {
+      status(code: number) {
         statusCode = code;
         return this;
       },
-      json(data) {
+      json(data: typeof responseBody) {
         responseBody = data;
       },
     };
     const next = mock.fn();
 
-    validateSchema(expenseSchema)(req, res, next);
+    validateSchema(expenseSchema)(
+      req as unknown as Request,
+      res as unknown as Response,
+      next as unknown as NextFunction
+    );
 
     assert.strictEqual(
       next.mock.calls.length,
@@ -290,7 +314,7 @@ describe('Zod Schema Validation', () => {
       'Next function should not be called for invalid input'
     );
     assert.strictEqual(statusCode, 400, 'Response status should be 400');
-    assert.strictEqual(responseBody.error, 'Validation failed');
-    assert.ok(responseBody.details.fieldErrors.amount);
+    assert.strictEqual(responseBody?.error, 'Validation failed');
+    assert.ok(responseBody?.details?.fieldErrors?.amount);
   });
 });

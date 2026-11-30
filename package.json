@@ -6,9 +6,9 @@
   "type": "module",
   "scripts": {
     "start": "node --env-file-if-exists=.env src/index.js",
-    "dev": "tsx --env-file-if-exists=.env --watch src/index.js",
-    "test": "tsx --env-file-if-exists=.env --test",
-    "test:watch": "node --env-file-if-exists=.env --test --watch",
+    "dev": "tsx --env-file-if-exists=.env --watch src/index.ts",
+    "test": "tsx --env-file-if-exists=.env --test src/index.test.ts",
+    "test:watch": "tsx --env-file-if-exists=.env --test --watch src/index.test.ts",
     "lint": "eslint src/",
     "format": "prettier --write src/",
     "db:push": "drizzle-kit push",
@@ -28,7 +28,8 @@
     "globals": "^17.14.0",
     "prettier": "^3.10.1",
     "tsx": "^4.23.15",
-    "typescript": "^7.0.2"
+    "typescript": "5.9",
+    "typescript-eslint": "^8.74.0"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",
