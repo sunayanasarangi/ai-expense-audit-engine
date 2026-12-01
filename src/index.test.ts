@@ -8,9 +8,23 @@ import { validateSchema } from './middleware/validate.js';
 import { expenseSchema } from './schemas/expense.schema.js';
 import type { Request, Response, NextFunction } from 'express';
 import type { ExpenseRecord } from './db/schema.js';
+import type { CreateExpenseInput } from './schemas/expense.schema.js';
 
 interface MockRequest {
   body: Record<string, unknown>;
+}
+
+interface ParseValidationResponse {
+  error: string;
+  details?: {
+    fieldErrors?: Record<string, string[] | undefined>;
+  };
+}
+
+interface ParsedExpenseResponse {
+  message: string;
+  data: CreateExpenseInput;
+  provider: string;
 }
 
 describe('Express V5 Server and Native Aysnc Error Handling', () => {
@@ -241,6 +255,51 @@ describe('Express V5 Server and Native Aysnc Error Handling', () => {
       data.details.fieldErrors.category,
       'Expected validation error for category'
     );
+  });
+
+  it('POST /expenses/parse requires authentication', async () => {
+    const response = await fetch(`${baseUrl}/expenses/parse`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rawText: 'Starbucks coffee meeting 14.50' }),
+    });
+
+    assert.strictEqual(response.status, 401);
+  });
+
+  it('POST /expenses/parse rejects invalid input', async () => {
+    const response = await fetch(`${baseUrl}/expenses/parse`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${aliceToken}`,
+      },
+      body: JSON.stringify({ rawText: 'hi' }),
+    });
+
+    assert.strictEqual(response.status, 400);
+    const body = (await response.json()) as ParseValidationResponse;
+    assert.strictEqual(body.error, 'Validation failed');
+    assert.ok(body.details?.fieldErrors?.rawText);
+  });
+
+  it('POST /expenses/parse returns a structured expense preview', async () => {
+    const response = await fetch(`${baseUrl}/expenses/parse`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${aliceToken}`,
+      },
+      body: JSON.stringify({
+        rawText: 'Starbucks coffee meeting 14.50',
+      }),
+    });
+
+    assert.strictEqual(response.status, 200);
+    const body = (await response.json()) as ParsedExpenseResponse;
+    assert.strictEqual(body.data.category, 'Food');
+    assert.strictEqual(body.data.amount, 14.5);
+    assert.strictEqual(body.provider, 'mock');
   });
 });
 

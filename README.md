@@ -80,6 +80,7 @@ A backend REST API built with Node.js, Express v5, and Drizzle ORM for managing 
 | `POST` | `/auth/login`    |      No       | Authenticate user and issue a JWT           |  Done  |
 | `POST` | `/expenses`      |   Yes (JWT)   | Create a validated expense for current user |  Done  |
 | `GET`  | `/expenses`      |   Yes (JWT)   | Retrieve current user's stored expenses     |  Done  |
+| `POST` | `/expenses/parse`|   Yes (JWT)   | Parse receipt text into a structured expense preview | Done |
 
 ### 1. Health Check (`GET /health`)
 
@@ -147,6 +148,39 @@ Returns all expenses belonging to the authenticated user, sorted newest-first:
 ```bash
 curl http://localhost:3000/expenses \
   -H "Authorization: Bearer <YOUR_JWT_TOKEN>"
+```
+
+### 5. Parse Receipt Text (`POST /expenses/parse`)
+
+Requires `Authorization: Bearer <token>` header. Submit receipt text in a
+`rawText` string; the endpoint returns a structured expense preview without
+creating a stored expense.
+
+```bash
+curl -X POST http://localhost:3000/expenses/parse \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <YOUR_JWT_TOKEN>" \
+  -d '{
+    "rawText": "Starbucks coffee meeting 14.50"
+  }'
+```
+
+The response includes the parsed expense fields under `data` and identifies
+the extraction provider:
+
+```json
+{
+  "message": "Receipt parsed successfully",
+  "data": {
+    "title": "Starbucks coffee meeting 14.50",
+    "amount": 14.5,
+    "category": "Food",
+    "date": "2026-12-01",
+    "merchant": "Starbucks",
+    "notes": "Parsed via mock extractor"
+  },
+  "provider": "mock"
+}
 ```
 
 ---

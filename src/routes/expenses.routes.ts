@@ -3,8 +3,14 @@ import type { Request, Response } from 'express';
 
 import { validateSchema } from '../middleware/validate.js';
 
-import { expenseSchema } from '../schemas/expense.schema.js';
+import {
+  expenseSchema,
+  parseReceiptSchema,
+} from '../schemas/expense.schema.js';
+
+import { parseExpenseFromText } from '../services/expense-parser.service.js';
 import type { CreateExpenseInput } from '../schemas/expense.schema.js';
+import type { ParseReceiptInput } from '../schemas/expense.schema.js';
 
 import { db } from '../db/index.js';
 import { expensesTable } from '../db/schema.js';
@@ -47,4 +53,21 @@ router.get('/', async (req: Request, res: Response) => {
   res.status(200).json({ data: expenses });
 });
 
+//POST /parse (parse an expense)
+router.post(
+  '/parse',
+  validateSchema(parseReceiptSchema),
+  async (
+    req: Request<Record<string, never>, unknown, ParseReceiptInput>,
+    res: Response
+  ) => {
+    if (!req.user) return res.status(401).json({ error: 'Unauthorised' });
+    const parsedExpense = await parseExpenseFromText(req.body.rawText);
+    return res.status(200).json({
+      message: 'Receipt parsed successfully',
+      data: parsedExpense,
+      provider: 'mock',
+    });
+  }
+);
 export default router;

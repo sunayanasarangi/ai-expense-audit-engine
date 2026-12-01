@@ -42,4 +42,19 @@ export const expenseSchema = z.object({
   notes: z.string().trim().max(500).optional(),
 });
 
+export const parseReceiptSchema = z.object({
+  rawText: z
+    .string({
+      error: (issue) =>
+        issue.input == undefined
+          ? 'Receipt is required'
+          : `Receipt should be text, received ${typeof issue.input}`,
+    })
+    .trim()
+    .min(5, { error: 'Receipt text must be atleast 5 characters' })
+    .max(2000),
+});
+
 export type CreateExpenseInput = z.infer<typeof expenseSchema>;
+
+export type ParseReceiptInput = z.infer<typeof parseReceiptSchema>;
