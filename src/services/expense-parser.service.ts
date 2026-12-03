@@ -23,10 +23,11 @@ export async function extractWithModel(
   model: LanguageModel,
   rawText: string
 ): Promise<CreateExpenseInput> {
+  const today = new Date().toISOString().slice(0, 10);
   const { output } = await generateText({
     model,
     output: Output.object({ schema: aiExpenseExtractionSchema }),
-    system: EXPENSE_SYSTEM_PROMPT,
+    system: `${EXPENSE_SYSTEM_PROMPT}\nCurrent date: ${today}.`,
     prompt: rawText,
   });
 

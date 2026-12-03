@@ -71,13 +71,27 @@ export function createExpensesRouter(
       res: Response
     ) => {
       if (!req.user) return res.status(401).json({ error: 'Unauthorised' });
-      const parsedExpense = await parseFn(req.body.rawText);
-      return res.status(200).json({
-        message: 'Receipt parsed successfully',
-        data: parsedExpense.data,
-        provider: parsedExpense.provider,
-        fallbackTriggered: parsedExpense.fallbackTriggered,
-      });
+      const { rawText, save } = req.body;
+      const parsedExpense = await parseFn(rawText);
+      if (save) {
+        const [createdExpense] = await db
+          .insert(expensesTable)
+          .values({ ...parsedExpense.data, userId: req.user.id })
+          .returning();
+        return res.status(201).json({
+          message: 'Receipt parsed and saved successfully',
+          data: createdExpense,
+          provider: parsedExpense.provider,
+          fallbackTriggered: parsedExpense.fallbackTriggered,
+        });
+      } else {
+        return res.status(200).json({
+          message: 'Receipt parsed successfully',
+          data: parsedExpense.data,
+          provider: parsedExpense.provider,
+          fallbackTriggered: parsedExpense.fallbackTriggered,
+        });
+      }
     }
   );
   return router;

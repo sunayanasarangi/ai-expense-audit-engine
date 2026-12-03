@@ -5,6 +5,6 @@ Extract structured expense data from unstructured receipt text:
 - title: concise summary of the expense
 - amount: positive number
 - category: strictly one of ${AllowedCategories.join(', ')}
-- date: YYYY-MM-DD format ONLY if explicitly present in the receipt text, otherwise null (never invent or guess a date)
+- date: YYYY-MM-DD format if an explicit or relative date is mentioned (e.g., if current date is 2026-12-03 and text says "yesterday", return "2026-12-02"); otherwise null (never invent or guess a date)
 - merchant: vendor or store name if present, otherwise null
-- notes: any extra relevant context if present, otherwise null`;
+- notes: any extra relevant context if present, otherwise null.`;

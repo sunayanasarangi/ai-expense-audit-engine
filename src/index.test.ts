@@ -35,6 +35,13 @@ interface FallbackParsedExpenseResponse {
   fallbackTriggered: boolean;
 }
 
+interface SavedParsedExpenseResponse {
+  message: string;
+  data: ExpenseRecord;
+  provider: string;
+  fallbackTriggered: boolean;
+}
+
 describe('Express V5 Server and Native Aysnc Error Handling', () => {
   let server: Server;
   let baseUrl: string;
@@ -448,6 +455,100 @@ describe('POST /expenses/parse - Failover & Outage Handling', () => {
     assert.strictEqual(
       body.error,
       'All AI extraction providers are currently unavailable'
+    );
+  });
+
+  it('persists the parsed expense when save is true', async () => {
+    const parserFn: ExpenseParserFn = async () => ({
+      data: {
+        title: 'Dinner',
+        amount: 45.0,
+        category: 'Food',
+        date: '2026-12-04',
+        merchant: 'Italian Bistro',
+      },
+      provider: 'gemini-3.5-flash-lite',
+      fallbackTriggered: false,
+    });
+    parserImplementation = parserFn;
+
+    const response = await fetch(`${baseUrl}/expenses/parse`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        rawText: 'Dinner at Italian Bistro 45.00',
+        save: true,
+      }),
+    });
+
+    assert.strictEqual(response.status, 201);
+    const body = (await response.json()) as FallbackParsedExpenseResponse;
+    assert.strictEqual(body.provider, 'gemini-3.5-flash-lite');
+    assert.strictEqual(body.fallbackTriggered, false);
+    assert.strictEqual(body.data.title, 'Dinner');
+
+    const expensesResponse = await fetch(`${baseUrl}/expenses`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.strictEqual(expensesResponse.status, 200);
+    const expensesBody = await expensesResponse.json();
+    assert.ok(
+      expensesBody.data.some(
+        (expense: CreateExpenseInput) => expense.title === 'Dinner'
+      ),
+      'Expected the saved expense to be present in the GET /expenses response'
+    );
+  });
+
+  it('saves the parsed coffee expense and returns it in GET /expenses', async () => {
+    const parserFn: ExpenseParserFn = async () => ({
+      data: {
+        title: 'Coffee and bagel',
+        amount: 12.5,
+        category: 'Food',
+        date: '2026-12-02',
+        merchant: 'Local Cafe',
+      },
+      provider: 'gemini-3.5-flash-lite',
+      fallbackTriggered: false,
+    });
+    parserImplementation = parserFn;
+
+    const response = await fetch(`${baseUrl}/expenses/parse`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        rawText: 'Coffee and bagel 12.50 yesterday',
+        save: true,
+      }),
+    });
+
+    assert.strictEqual(response.status, 201);
+    const body = (await response.json()) as SavedParsedExpenseResponse;
+    assert.strictEqual(body.message, 'Receipt parsed and saved successfully');
+    assert.strictEqual(typeof body.data.id, 'number');
+    assert.strictEqual(body.data.title, 'Coffee and bagel');
+    assert.strictEqual(body.provider, 'gemini-3.5-flash-lite');
+    assert.strictEqual(body.fallbackTriggered, false);
+
+    const getResponse = await fetch(`${baseUrl}/expenses`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.strictEqual(getResponse.status, 200);
+    const expensesBody = (await getResponse.json()) as {
+      data: ExpenseRecord[];
+    };
+    assert.ok(
+      expensesBody.data.some(
+        (expense) =>
+          expense.id === body.data.id && expense.title === 'Coffee and bagel'
+      )
     );
   });
 });

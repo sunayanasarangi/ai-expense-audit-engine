@@ -53,6 +53,7 @@ export const parseReceiptSchema = z.object({
     .trim()
     .min(5, { error: 'Receipt text must be atleast 5 characters' })
     .max(2000),
+  save: z.boolean().optional().default(false),
 });
 
 export const aiExpenseExtractionSchema = z.object({
@@ -75,7 +76,12 @@ export const aiExpenseExtractionSchema = z.object({
     message: `Category must be one of ${AllowedCategories.join(', ')}`,
   }),
 
-  date: z.iso.date({ error: 'Date must be in YYYY-MM-DD format' }).nullable(),
+  date: z.iso
+    .date({ error: 'Date must be in YYYY-MM-DD format' })
+    .nullable()
+    .describe(
+      'Expense date in YYYY-MM-DD format. Convert relative terms like "yesterday" or "today" using the current date provided in the system prompt; null if no date is mentioned.'
+    ),
 
   merchant: z.string().trim().max(100).nullable(),
 
