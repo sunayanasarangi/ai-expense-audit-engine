@@ -29,6 +29,12 @@ interface ParsedExpenseResponse {
   provider: string;
 }
 
+interface FallbackParsedExpenseResponse {
+  data: CreateExpenseInput;
+  provider: string;
+  fallbackTriggered: boolean;
+}
+
 describe('Express V5 Server and Native Aysnc Error Handling', () => {
   let server: Server;
   let baseUrl: string;
@@ -313,6 +319,136 @@ describe('Express V5 Server and Native Aysnc Error Handling', () => {
     assert.strictEqual(body.data.category, 'Food');
     assert.strictEqual(body.data.amount, 14.5);
     assert.strictEqual(body.provider, 'gemini-3.5-flash-lite');
+  });
+});
+
+describe('POST /expenses/parse - Failover & Outage Handling', () => {
+  let server: Server;
+  let baseUrl: string;
+  let token: string;
+  let parserImplementation: ExpenseParserFn = async () => {
+    throw new Error('Parser implementation was not configured');
+  };
+
+  before(async () => {
+    process.env.DB_FILE_NAME = ':memory:';
+    process.env.JWT_SECRET =
+      process.env.JWT_SECRET || 'test-jwt-secret-key-at-least-32-chars-long';
+
+    const [{ createApp }, { db }, schema, { pushSQLiteSchema }] =
+      await Promise.all([
+        import('./app.js'),
+        import('./db/index.js'),
+        import('./db/schema.js'),
+        import('drizzle-kit/api'),
+      ]);
+
+    const injectedParser: ExpenseParserFn = (rawText: string) =>
+      parserImplementation(rawText);
+    const app = createApp(db, injectedParser);
+
+    const defaultSQLitePush = await pushSQLiteSchema(schema, db);
+    await defaultSQLitePush.apply();
+    const sqlitePush = await pushSQLiteSchema(schema, db);
+    await sqlitePush.apply();
+
+    await new Promise<void>((resolve) => {
+      server = app.listen(0, () => {
+        const address = server.address();
+        if (!address || typeof address === 'string')
+          throw new Error('Failed to get server port');
+        baseUrl = `http://localhost:${address.port}`;
+        resolve();
+      });
+    });
+
+    const registerResponse = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'Parser Test',
+        email: 'parser-test@example.com',
+        password: 'password123',
+      }),
+    });
+    assert.strictEqual(registerResponse.status, 201);
+
+    const loginResponse = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'parser-test@example.com',
+        password: 'password123',
+      }),
+    });
+    assert.strictEqual(loginResponse.status, 200);
+    const loginBody = await loginResponse.json();
+    token = loginBody.data.token;
+  });
+
+  after(async () => {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => {
+        if (error) reject(error);
+        else resolve();
+      });
+    });
+  });
+
+  it('returns the fallback provider response with HTTP 200', async () => {
+    const parserFn: ExpenseParserFn = async () => ({
+      data: {
+        title: 'Airport Uber',
+        amount: 38.5,
+        category: 'Transportation',
+        date: '2026-12-03',
+        merchant: 'Uber',
+      },
+      provider: 'groq-openai/gpt-oss-120b',
+      fallbackTriggered: true,
+    });
+    parserImplementation = parserFn;
+
+    const response = await fetch(`${baseUrl}/expenses/parse`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ rawText: 'Uber to airport 38.50' }),
+    });
+
+    assert.strictEqual(response.status, 200);
+    const body = (await response.json()) as FallbackParsedExpenseResponse;
+    assert.strictEqual(body.provider, 'groq-openai/gpt-oss-120b');
+    assert.strictEqual(body.fallbackTriggered, true);
+    assert.strictEqual(body.data.title, 'Airport Uber');
+  });
+
+  it('returns HTTP 503 when all AI providers are unavailable', async () => {
+    const parserFn: ExpenseParserFn = async () => {
+      throw Object.assign(
+        new Error('All AI extraction providers are currently unavailable'),
+        { status: 503 }
+      );
+    };
+    parserImplementation = parserFn;
+
+    const response = await fetch(`${baseUrl}/expenses/parse`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ rawText: 'Lunch 20' }),
+    });
+
+    assert.strictEqual(response.status, 503);
+    const body = (await response.json()) as { error: string };
+    assert.strictEqual(
+      body.error,
+      'All AI extraction providers are currently unavailable'
+    );
   });
 });
 

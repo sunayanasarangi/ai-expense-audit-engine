@@ -38,14 +38,17 @@ export async function extractWithModel(
   });
 }
 
-export async function parseExpenseFromText(
+export type ModelExtractorFunction = (
+  model: LanguageModel,
   rawText: string
+) => Promise<CreateExpenseInput>;
+
+export async function parseExpenseFromText(
+  rawText: string,
+  runner: ModelExtractorFunction = extractWithModel
 ): Promise<ParsedExpenseResult> {
   try {
-    const data = await extractWithModel(
-      google('gemini-3.5-flash-lite'),
-      rawText
-    );
+    const data = await runner(google('gemini-3.5-flash-lite'), rawText);
     return {
       data,
       provider: 'gemini-3.5-flash-lite',
@@ -57,10 +60,7 @@ export async function parseExpenseFromText(
       primaryError
     );
     try {
-      const data = await extractWithModel(
-        groq('groq-openai/gpt-oss-120b'),
-        rawText
-      );
+      const data = await runner(groq('groq-openai/gpt-oss-120b'), rawText);
       return {
         data,
         provider: 'groq-openai/gpt-oss-120b',
