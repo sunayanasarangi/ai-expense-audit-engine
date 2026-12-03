@@ -6,9 +6,11 @@ import assert from 'node:assert/strict';
 //named exports, hence imported within curly braces
 import { validateSchema } from './middleware/validate.js';
 import { expenseSchema } from './schemas/expense.schema.js';
+
 import type { Request, Response, NextFunction } from 'express';
 import type { ExpenseRecord } from './db/schema.js';
 import type { CreateExpenseInput } from './schemas/expense.schema.js';
+import type { ExpenseParserFn } from './routes/expenses.routes.js';
 
 interface MockRequest {
   body: Record<string, unknown>;
@@ -41,15 +43,26 @@ describe('Express V5 Server and Native Aysnc Error Handling', () => {
     process.env.JWT_SECRET =
       process.env.JWT_SECRET || 'test-jwt-secret-key-at-least-32-chars-long';
 
-    const [{ default: loadedApp }, { db }, schema, { pushSQLiteSchema }] =
+    const [{ createApp }, { db }, schema, { pushSQLiteSchema }] =
       await Promise.all([
         import('./app.js'),
         import('./db/index.js'),
         import('./db/schema.js'),
         import('drizzle-kit/api'),
       ]);
-
-    app = loadedApp;
+    const mockParser: ExpenseParserFn = async (rawText: string) => ({
+      data: {
+        title: 'Coffee Meeting',
+        amount: 14.5,
+        category: 'Food',
+        merchant: 'Starbucks',
+        description: rawText,
+        date: new Date().toISOString(),
+      },
+      provider: 'gemini-3.5-flash-lite',
+      fallbackTriggered: false,
+    });
+    app = createApp(db, mockParser);
 
     const sqlitePush = await pushSQLiteSchema(schema, db);
     await sqlitePush.apply();
@@ -299,7 +312,7 @@ describe('Express V5 Server and Native Aysnc Error Handling', () => {
     const body = (await response.json()) as ParsedExpenseResponse;
     assert.strictEqual(body.data.category, 'Food');
     assert.strictEqual(body.data.amount, 14.5);
-    assert.strictEqual(body.provider, 'mock');
+    assert.strictEqual(body.provider, 'gemini-3.5-flash-lite');
   });
 });
 
