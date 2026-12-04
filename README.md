@@ -1,5 +1,10 @@
 # AI Expense & Policy Audit Engine
 
+[![CI Pipeline](https://github.com)](https://github.com)
+![Node.js](https://shields.io)
+![TypeScript](https://shields.io)
+![PostgreSQL](https://shields.io)
+
 A backend REST API built with Node.js, Express v5, and Drizzle ORM for managing user-scoped expenses, parsing unstructured receipt text, and auditing transactions against company policies using AI.
 
 > **Status:** Active Development — Week 1 Complete (REST API, Drizzle SQLite & JWT Auth)
@@ -73,14 +78,14 @@ A backend REST API built with Node.js, Express v5, and Drizzle ORM for managing 
 
 ## API Endpoints
 
-| Method | Endpoint         | Auth Required | Description                                 | Status |
-| :----- | :--------------- | :-----------: | :------------------------------------------ | :----: |
-| `GET`  | `/health`        |      No       | Verify server status                        |  Done  |
-| `POST` | `/auth/register` |      No       | Register a new user and issue a JWT         |  Done  |
-| `POST` | `/auth/login`    |      No       | Authenticate user and issue a JWT           |  Done  |
-| `POST` | `/expenses`      |   Yes (JWT)   | Create a validated expense for current user |  Done  |
-| `GET`  | `/expenses`      |   Yes (JWT)   | Retrieve current user's stored expenses     |  Done  |
-| `POST` | `/expenses/parse`|   Yes (JWT)   | Parse receipt text into a structured expense preview | Done |
+| Method | Endpoint          | Auth Required | Description                                          | Status |
+| :----- | :---------------- | :-----------: | :--------------------------------------------------- | :----: |
+| `GET`  | `/health`         |      No       | Verify server status                                 |  Done  |
+| `POST` | `/auth/register`  |      No       | Register a new user and issue a JWT                  |  Done  |
+| `POST` | `/auth/login`     |      No       | Authenticate user and issue a JWT                    |  Done  |
+| `POST` | `/expenses`       |   Yes (JWT)   | Create a validated expense for current user          |  Done  |
+| `GET`  | `/expenses`       |   Yes (JWT)   | Retrieve current user's stored expenses              |  Done  |
+| `POST` | `/expenses/parse` |   Yes (JWT)   | Parse receipt text into a structured expense preview |  Done  |
 
 ### 1. Health Check (`GET /health`)
 
