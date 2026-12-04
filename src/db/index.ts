@@ -1,8 +1,14 @@
-import { drizzle } from 'drizzle-orm/libsql';
-import { createClient } from '@libsql/client';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
+import * as schema from './schema.js';
 
-const client = createClient({
-  url: process.env.DB_FILE_NAME || 'file:local.db',
+const connectionString = process.env.DATABASE_URL;
+if (!connectionString) {
+  throw new Error('DATABASE_URL environment variable is required.');
+}
+
+export const pool = new Pool({
+  connectionString,
 });
 
-export const db = drizzle(client);
+export const db = drizzle(pool, { schema });

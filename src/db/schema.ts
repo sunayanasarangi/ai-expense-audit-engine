@@ -1,7 +1,8 @@
-import { int, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+//import { int, real, text } from 'drizzle-orm/sqlite-core';
+import { pgTable, serial, text, doublePrecision } from 'drizzle-orm/pg-core';
 
-export const usersTable = sqliteTable('users', {
-  id: int('id').primaryKey({ autoIncrement: true }),
+export const usersTable = pgTable('users', {
+  id: serial('id').primaryKey(),
   username: text('username').notNull(),
   email: text('email').notNull().unique(),
   passwordHash: text('password_hash').notNull(),
@@ -10,10 +11,10 @@ export const usersTable = sqliteTable('users', {
     .$defaultFn(() => new Date().toISOString()),
 });
 
-export const expensesTable = sqliteTable('expenses', {
-  id: int('id').primaryKey({ autoIncrement: true }),
+export const expensesTable = pgTable('expenses', {
+  id: serial('id').primaryKey(),
   title: text('title').notNull(),
-  amount: real('amount').notNull(),
+  amount: doublePrecision('amount').notNull(),
   category: text('category').notNull(),
   date: text('date').notNull(),
   merchant: text('merchant'),
@@ -21,7 +22,7 @@ export const expensesTable = sqliteTable('expenses', {
   createdAt: text('created_at')
     .notNull()
     .$defaultFn(() => new Date().toISOString()),
-  userId: int('user_id')
+  userId: serial('user_id')
     .notNull()
     .references(() => usersTable.id, { onDelete: 'cascade' }),
 });

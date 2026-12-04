@@ -2,7 +2,8 @@ import { describe, it, before, after, mock } from 'node:test';
 import type { Server } from 'node:http';
 import type { Express } from 'express';
 import assert from 'node:assert/strict';
-
+import { pool } from './db/index.js';
+import { drizzle } from 'drizzle-orm/node-postgres';
 //named exports, hence imported within curly braces
 import { validateSchema } from './middleware/validate.js';
 import { expenseSchema } from './schemas/expense.schema.js';
@@ -11,6 +12,8 @@ import type { Request, Response, NextFunction } from 'express';
 import type { ExpenseRecord } from './db/schema.js';
 import type { CreateExpenseInput } from './schemas/expense.schema.js';
 import type { ExpenseParserFn } from './routes/expenses.routes.js';
+
+const schemaDb = drizzle(pool);
 
 interface MockRequest {
   body: Record<string, unknown>;
@@ -51,17 +54,17 @@ describe('Express V5 Server and Native Aysnc Error Handling', () => {
 
   // Start a server at port 0: (OS picks an available port automatically)
   before(async () => {
-    process.env.DB_FILE_NAME = ':memory:';
     //set JWT_SECRET so tests pass even in CI without a .env file
     process.env.JWT_SECRET =
       process.env.JWT_SECRET || 'test-jwt-secret-key-at-least-32-chars-long';
 
-    const [{ createApp }, { db }, schema, { pushSQLiteSchema }] =
+    const [{ createApp }, { db }, schema, { pushSchema }, { sql }] =
       await Promise.all([
         import('./app.js'),
         import('./db/index.js'),
         import('./db/schema.js'),
         import('drizzle-kit/api'),
+        import('drizzle-orm'),
       ]);
     const mockParser: ExpenseParserFn = async (rawText: string) => ({
       data: {
@@ -77,8 +80,12 @@ describe('Express V5 Server and Native Aysnc Error Handling', () => {
     });
     app = createApp(db, mockParser);
 
-    const sqlitePush = await pushSQLiteSchema(schema, db);
-    await sqlitePush.apply();
+    const pgPush = await pushSchema(schema, schemaDb);
+    await pgPush.apply();
+    // Reset tables so Neon PostgreSQL starts clean on every test run
+    await db.execute(
+      sql`TRUNCATE TABLE expenses, users RESTART IDENTITY CASCADE;`
+    );
 
     await new Promise<void>((resolve) => {
       server = app.listen(0, () => {
@@ -98,10 +105,11 @@ describe('Express V5 Server and Native Aysnc Error Handling', () => {
     });
   });
 
+  /* early test cases, removing to have a cleaner CI/CD GitHub Actions 
   it('loads variables from .env automatically', () => {
     assert.strictEqual(process.env.PORT, '3000');
     assert.strictEqual(process.env.ANTHROPIC_API_KEY, 'your_api_key_here');
-  });
+  });*/
 
   it('Get /health returns 200 and status ok', async () => {
     const response = await fetch(`${baseUrl}/health`);
@@ -338,26 +346,29 @@ describe('POST /expenses/parse - Failover & Outage Handling', () => {
   };
 
   before(async () => {
-    process.env.DB_FILE_NAME = ':memory:';
     process.env.JWT_SECRET =
       process.env.JWT_SECRET || 'test-jwt-secret-key-at-least-32-chars-long';
 
-    const [{ createApp }, { db }, schema, { pushSQLiteSchema }] =
+    const [{ createApp }, { db }, schema, { pushSchema }, { sql }] =
       await Promise.all([
         import('./app.js'),
         import('./db/index.js'),
         import('./db/schema.js'),
         import('drizzle-kit/api'),
+        import('drizzle-orm'),
       ]);
 
     const injectedParser: ExpenseParserFn = (rawText: string) =>
       parserImplementation(rawText);
     const app = createApp(db, injectedParser);
 
-    const defaultSQLitePush = await pushSQLiteSchema(schema, db);
-    await defaultSQLitePush.apply();
-    const sqlitePush = await pushSQLiteSchema(schema, db);
-    await sqlitePush.apply();
+    const defaultPgPush = await pushSchema(schema, schemaDb);
+    await defaultPgPush.apply();
+    const pgPush = await pushSchema(schema, schemaDb);
+    await pgPush.apply();
+    await db.execute(
+      sql`TRUNCATE TABLE expenses, users RESTART IDENTITY CASCADE;`
+    );
 
     await new Promise<void>((resolve) => {
       server = app.listen(0, () => {
@@ -625,5 +636,8 @@ describe('Zod Schema Validation', () => {
     assert.strictEqual(statusCode, 400, 'Response status should be 400');
     assert.strictEqual(responseBody?.error, 'Validation failed');
     assert.ok(responseBody?.details?.fieldErrors?.amount);
+  });
+  after(async () => {
+    await pool.end();
   });
 });
