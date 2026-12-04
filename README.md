@@ -1,6 +1,6 @@
 # AI Expense & Policy Audit Engine
 
-[![CI Pipeline](https://github.com)](https://github.com)
+[![CI Pipeline](https://github.com/sunayanasarangi/ai-expense-audit-engine/actions/workflows/ci.yaml)](https://github.com/sunayanasarangi/ai-expense-audit-engine/actions/workflows/ci.yaml)
 ![Node.js](https://shields.io)
 ![TypeScript](https://shields.io)
 ![PostgreSQL](https://shields.io)
