@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env src/index.js",
     "dev": "tsx --env-file-if-exists=.env --watch src/index.ts",
-    "test": "tsx --env-file-if-exists=.env --test \"src/**/*.test.ts\"",
+    "test": "tsx --env-file-if-exists=.env --test --test-timeout=120000 \"src/**/*.test.ts\"",
     "test:watch": "tsx --env-file-if-exists=.env --test --watch \"src/**/*.test.ts\"",
     "lint": "eslint src/",
     "format": "prettier --write src/",

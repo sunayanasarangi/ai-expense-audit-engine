@@ -9,6 +9,8 @@ if (!connectionString) {
 
 export const pool = new Pool({
   connectionString,
+  connectionTimeoutMillis: 30_000, // Wait up to 30s for Neon cold-start wake-up
+  idleTimeoutMillis: 30_000,
 });
 
 export const db = drizzle(pool, { schema });
