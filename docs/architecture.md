@@ -46,20 +46,6 @@ flowchart TD
     PolR <--> Policies
     Audit -->|"Read Active Policy"| Policies
     ExpR <-->|"Insert/Query + Audit Snapshot"| Expenses
-
-    click Index href "../src/index.ts" "Server startup & port binding"
-    click App href "../src/app.ts" "Express app factory with DI (db, parserFn)"
-    click Const href "../src/shared/constants.ts" "AllowedCategories & EXPENSE_SYSTEM_PROMPT"
-    click AuthMW href "../src/middleware/auth.middleware.ts" "requireAuth (401) & requireRole (403)"
-    click ValMW href "../src/middleware/validate.middleware.ts" "Zod request validation middleware"
-    click AuthR href "../src/routes/auth.routes.ts" "POST /auth/register & /auth/login"
-    click ExpR href "../src/routes/expenses.routes.ts" "POST /expenses, POST /expenses/parse, GET /expenses"
-    click PolR href "../src/routes/policies.routes.ts" "GET, POST & PATCH /policies"
-    click Parser href "../src/services/expense-parser.service.ts" "Gemini primary + Groq failover extraction"
-    click Audit href "../src/services/policy-audit.service.ts" "Automated policy compliance evaluation"
-    click Users href "../src/db/schema.ts" "usersTable PostgreSQL schema"
-    click Expenses href "../src/db/schema.ts" "expensesTable PostgreSQL schema"
-    click Policies href "../src/db/schema.ts" "policiesTable PostgreSQL schema"
 ```
 
 ---
