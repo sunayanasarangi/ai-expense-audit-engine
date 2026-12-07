@@ -44,6 +44,7 @@ export async function verifyPassword(
 export async function signToken(payload: {
   sub: string;
   email: string;
+  role: 'employee' | 'admin';
 }): Promise<string> {
   const header = {
     alg: 'HS256',

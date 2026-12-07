@@ -1,4 +1,12 @@
-import { AllowedCategories } from '../schemas/expense.schema.js';
+export const AllowedCategories = [
+  'Food',
+  'Transportation',
+  'Entertainment',
+  'Utilities',
+  'Healthcare',
+  'Shopping',
+  'Other',
+] as const;
 
 export const EXPENSE_SYSTEM_PROMPT = `You are an expert receipt and expense extraction engine.
 Extract structured expense data from unstructured receipt text:

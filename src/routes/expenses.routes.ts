@@ -12,6 +12,7 @@ import {
   parseExpenseFromText,
   type ParsedExpenseResult,
 } from '../services/expense-parser.service.js';
+import { evaluateExpenseAgainstPolicy } from '../services/policy-audit.service.js';
 import type { CreateExpenseInput } from '../schemas/expense.schema.js';
 import type { ParseReceiptInput } from '../schemas/expense.schema.js';
 
@@ -27,6 +28,7 @@ export function createExpensesRouter(
   parseFn: ExpenseParserFn = parseExpenseFromText
 ): Router {
   const router = Router();
+  //this ensures all endpoints require a valid JWT
   router.use(requireAuth);
 
   // POST / (Insert & Return Created Row):
@@ -38,9 +40,22 @@ export function createExpensesRouter(
       res: Response
     ) => {
       if (!req.user) return res.status(401).json({ error: 'Unauthorised' });
+      const auditResult = await evaluateExpenseAgainstPolicy(
+        {
+          amount: req.body.amount,
+          category: req.body.category,
+          merchant: req.body.merchant,
+        },
+        db
+      );
       const [createdExpense] = await db
         .insert(expensesTable)
-        .values({ ...req.body, userId: req.user.id }) //...req.body object spread to include req.user.id
+        .values({
+          ...req.body,
+          userId: req.user.id,
+          auditStatus: auditResult.auditStatus,
+          auditNotes: auditResult.auditNotes,
+        }) //...req.body object spread to include req.user.id
         .returning();
 
       res.status(201).json({
@@ -74,9 +89,22 @@ export function createExpensesRouter(
       const { rawText, save } = req.body;
       const parsedExpense = await parseFn(rawText);
       if (save) {
+        const auditResult = await evaluateExpenseAgainstPolicy(
+          {
+            amount: parsedExpense.data.amount,
+            category: parsedExpense.data.category,
+            merchant: parsedExpense.data.merchant,
+          },
+          db
+        );
         const [createdExpense] = await db
           .insert(expensesTable)
-          .values({ ...parsedExpense.data, userId: req.user.id })
+          .values({
+            ...parsedExpense.data,
+            userId: req.user.id,
+            auditStatus: auditResult.auditStatus,
+            auditNotes: auditResult.auditNotes,
+          })
           .returning();
         return res.status(201).json({
           message: 'Receipt parsed and saved successfully',

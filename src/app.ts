@@ -4,6 +4,7 @@ import {
   createExpensesRouter,
   type ExpenseParserFn,
 } from './routes/expenses.routes.js';
+import { createPoliciesRouter } from './routes/policies.routes.js';
 import type { ErrorRequestHandler } from 'express';
 import { db as defaultDb } from './db/index.js';
 import { parseExpenseFromText } from './services/expense-parser.service.js';
@@ -36,6 +37,7 @@ export function createApp(
   });
 
   app.use('/expenses', createExpensesRouter(db, parserFn));
+  app.use('/policies', createPoliciesRouter(db));
   app.use('/auth', authRouter);
 
   //Global Error Handling Middleware

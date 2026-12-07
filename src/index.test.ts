@@ -4,11 +4,13 @@ import type { Express } from 'express';
 import assert from 'node:assert/strict';
 import { pool } from './db/index.js';
 import { drizzle } from 'drizzle-orm/node-postgres';
+import { eq } from 'drizzle-orm';
 //named exports, hence imported within curly braces
 import { validateSchema } from './middleware/validate.js';
 import { expenseSchema } from './schemas/expense.schema.js';
 
 import type { Request, Response, NextFunction } from 'express';
+import { usersTable } from './db/schema.js';
 import type { ExpenseRecord } from './db/schema.js';
 import type { CreateExpenseInput } from './schemas/expense.schema.js';
 import type { ExpenseParserFn } from './routes/expenses.routes.js';
@@ -84,7 +86,7 @@ describe('Express V5 Server and Native Aysnc Error Handling', () => {
     await pgPush.apply();
     // Reset tables so Neon PostgreSQL starts clean on every test run
     await db.execute(
-      sql`TRUNCATE TABLE expenses, users RESTART IDENTITY CASCADE;`
+      sql`TRUNCATE TABLE policies, expenses, users RESTART IDENTITY CASCADE;`
     );
 
     await new Promise<void>((resolve) => {
@@ -367,7 +369,7 @@ describe('POST /expenses/parse - Failover & Outage Handling', () => {
     const pgPush = await pushSchema(schema, schemaDb);
     await pgPush.apply();
     await db.execute(
-      sql`TRUNCATE TABLE expenses, users RESTART IDENTITY CASCADE;`
+      sql`TRUNCATE TABLE policies, expenses, users RESTART IDENTITY CASCADE;`
     );
 
     await new Promise<void>((resolve) => {
@@ -637,7 +639,231 @@ describe('Zod Schema Validation', () => {
     assert.strictEqual(responseBody?.error, 'Validation failed');
     assert.ok(responseBody?.details?.fieldErrors?.amount);
   });
+});
+
+describe('RBAC, Policy Management & Automated Expense Audit', () => {
+  let server: Server;
+  let baseUrl: string;
+  let employeeToken: string;
+  let adminToken: string;
+  const policyPayload = {
+    category: 'Food',
+    maxAmount: 25,
+    requiresReceipt: true,
+    description: 'Team meals capped at 25',
+  };
+
+  before(async () => {
+    process.env.JWT_SECRET =
+      process.env.JWT_SECRET || 'test-jwt-secret-key-at-least-32-chars-long';
+
+    const [{ createApp }, { db }, schema, { pushSchema }, { sql }] =
+      await Promise.all([
+        import('./app.js'),
+        import('./db/index.js'),
+        import('./db/schema.js'),
+        import('drizzle-kit/api'),
+        import('drizzle-orm'),
+      ]);
+    const mockParser: ExpenseParserFn = async () => ({
+      data: {
+        title: 'Team dinner',
+        amount: 45,
+        category: 'Food',
+        date: '2026-12-07',
+      },
+      provider: 'gemini-3.5-flash-lite',
+      fallbackTriggered: false,
+    });
+    const app = createApp(db, mockParser);
+
+    const pgPush = await pushSchema(schema, schemaDb);
+    await pgPush.apply();
+    await db.execute(
+      sql`TRUNCATE TABLE policies, expenses, users RESTART IDENTITY CASCADE;`
+    );
+
+    await new Promise<void>((resolve) => {
+      server = app.listen(0, () => {
+        const address = server.address();
+        if (!address || typeof address === 'string')
+          throw new Error('Failed to get server port');
+        baseUrl = `http://localhost:${address.port}`;
+        resolve();
+      });
+    });
+
+    const employeeResponse = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'Employee',
+        email: 'employee@example.com',
+        password: 'password123',
+      }),
+    });
+    assert.strictEqual(employeeResponse.status, 201);
+    const employeeBody = await employeeResponse.json();
+    employeeToken = employeeBody.data.token;
+
+    const adminResponse = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'Admin',
+        email: 'admin@example.com',
+        password: 'password123',
+      }),
+    });
+    assert.strictEqual(adminResponse.status, 201);
+
+    await db
+      .update(usersTable)
+      .set({ role: 'admin' })
+      .where(eq(usersTable.email, 'admin@example.com'));
+
+    const loginResponse = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'admin@example.com',
+        password: 'password123',
+      }),
+    });
+    assert.strictEqual(loginResponse.status, 200);
+    const adminBody = await loginResponse.json();
+    adminToken = adminBody.data.token;
+  });
+
+  it('POST /policies returns 403 Forbidden for a regular employee', async () => {
+    const response = await fetch(`${baseUrl}/policies`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${employeeToken}`,
+      },
+      body: JSON.stringify(policyPayload),
+    });
+
+    assert.strictEqual(response.status, 403);
+  });
+
+  it('POST /policies creates a policy for an admin (201) and rejects duplicate categories (409)', async () => {
+    const response = await fetch(`${baseUrl}/policies`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify(policyPayload),
+    });
+
+    assert.strictEqual(response.status, 201);
+    const body = await response.json();
+    assert.strictEqual(body.data.id, 1);
+
+    const duplicateResponse = await fetch(`${baseUrl}/policies`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify(policyPayload),
+    });
+
+    assert.strictEqual(duplicateResponse.status, 409);
+  });
+
+  it('GET /policies allows employees to view active policies (200)', async () => {
+    const response = await fetch(`${baseUrl}/policies`, {
+      headers: { Authorization: `Bearer ${employeeToken}` },
+    });
+
+    assert.strictEqual(response.status, 200);
+    const body = await response.json();
+    assert.ok(
+      body.data.some(
+        (policy: { category: string }) => policy.category === 'Food'
+      )
+    );
+  });
+
+  it('POST /expenses auto-approves compliant expenses', async () => {
+    const response = await fetch(`${baseUrl}/expenses`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${employeeToken}`,
+      },
+      body: JSON.stringify({
+        title: 'Coffee',
+        amount: 15,
+        category: 'Food',
+        merchant: 'Starbucks',
+      }),
+    });
+
+    assert.strictEqual(response.status, 201);
+    const body = await response.json();
+    assert.strictEqual(body.data.auditStatus, 'approved');
+    assert.strictEqual(body.data.auditNotes, null);
+  });
+
+  it('POST /expenses flags expenses violating maxAmount and requiresReceipt', async () => {
+    const response = await fetch(`${baseUrl}/expenses`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${employeeToken}`,
+      },
+      body: JSON.stringify({
+        title: 'Steak Dinner',
+        amount: 85,
+        category: 'Food',
+      }),
+    });
+
+    assert.strictEqual(response.status, 201);
+    const body = await response.json();
+    assert.strictEqual(body.data.auditStatus, 'flagged');
+    assert.match(body.data.auditNotes, /exceeds Food policy limit/);
+    assert.match(body.data.auditNotes, /requires a verified merchant\/receipt/);
+  });
+
+  it('PATCH /policies/:id updates a policy and POST /expenses/parse audits against the updated rule', async () => {
+    const updateResponse = await fetch(`${baseUrl}/policies/1`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ maxAmount: 100, requiresReceipt: false }),
+    });
+
+    assert.strictEqual(updateResponse.status, 200);
+
+    const parseResponse = await fetch(`${baseUrl}/expenses/parse`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${employeeToken}`,
+      },
+      body: JSON.stringify({ rawText: 'Team dinner 45', save: true }),
+    });
+
+    assert.strictEqual(parseResponse.status, 201);
+    const body = await parseResponse.json();
+    assert.strictEqual(body.data.auditStatus, 'approved');
+  });
+
   after(async () => {
-    await pool.end();
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => {
+        if (error) reject(error);
+        else resolve();
+      });
+    });
   });
 });
+
+after(() => pool.end());

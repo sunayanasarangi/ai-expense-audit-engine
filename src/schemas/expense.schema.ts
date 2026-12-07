@@ -2,15 +2,7 @@ import * as z from 'zod';
 
 //Add `as const` at the end of this array so Zod infers literal union types
 
-export const AllowedCategories = [
-  'Food',
-  'Transportation',
-  'Entertainment',
-  'Utilities',
-  'Healthcare',
-  'Shopping',
-  'Other',
-] as const;
+import { AllowedCategories } from '../shared/constants.js';
 
 export const expenseSchema = z.object({
   title: z

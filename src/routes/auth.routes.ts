@@ -39,6 +39,7 @@ router.post(
         id: usersTable.id,
         username: usersTable.username,
         email: usersTable.email,
+        role: usersTable.role,
         createdAt: usersTable.createdAt,
       });
 
@@ -48,6 +49,7 @@ router.post(
     const token = await signToken({
       sub: String(newUser.id),
       email: newUser.email,
+      role: newUser.role,
     });
     res.status(201).json({
       message: 'Registration successful',
@@ -74,7 +76,11 @@ router.post(
     if (!user || !(await verifyPassword(password, user.passwordHash))) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
-    const token = await signToken({ sub: String(user.id), email: user.email });
+    const token = await signToken({
+      sub: String(user.id),
+      email: user.email,
+      role: user.role,
+    });
     res.status(200).json({
       message: 'Login Successful',
       data: {
@@ -82,6 +88,7 @@ router.post(
           id: user.id,
           username: user.username,
           email: user.email,
+          role: user.role,
           createdAt: user.createdAt,
         },
         token: token,
