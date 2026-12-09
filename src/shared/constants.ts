@@ -8,6 +8,8 @@ export const AllowedCategories = [
   'Other',
 ] as const;
 
+export const EXPECTED_EMBEDDING_DIMENSIONS = 768;
+
 export const EXPENSE_SYSTEM_PROMPT = `You are an expert receipt and expense extraction engine.
 Extract structured expense data from unstructured receipt text:
 - title: concise summary of the expense

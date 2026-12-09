@@ -20,12 +20,18 @@ import { db as defaultDb } from '../db/index.js';
 import { expensesTable } from '../db/schema.js';
 import { desc, eq } from 'drizzle-orm';
 import { requireAuth } from '../middleware/auth.js';
+import {
+  generateEmbedding,
+  tryGenerateExpenseEmbedding,
+  type EmbeddingRunner,
+} from '../services/embedding.service.js';
 
 export type ExpenseParserFn = (rawText: string) => Promise<ParsedExpenseResult>;
 
 export function createExpensesRouter(
   db: typeof defaultDb = defaultDb,
-  parseFn: ExpenseParserFn = parseExpenseFromText
+  parseFn: ExpenseParserFn = parseExpenseFromText,
+  embedRunner: EmbeddingRunner = generateEmbedding
 ): Router {
   const router = Router();
   //this ensures all endpoints require a valid JWT
@@ -48,6 +54,17 @@ export function createExpensesRouter(
         },
         db
       );
+
+      const embedding = await tryGenerateExpenseEmbedding(
+        {
+          title: req.body.title,
+          category: req.body.category,
+          merchant: req.body.merchant,
+          notes: req.body.notes,
+        },
+        embedRunner
+      );
+
       const [createdExpense] = await db
         .insert(expensesTable)
         .values({
@@ -55,12 +72,19 @@ export function createExpensesRouter(
           userId: req.user.id,
           auditStatus: auditResult.auditStatus,
           auditNotes: auditResult.auditNotes,
+          embedding: embedding,
         }) //...req.body object spread to include req.user.id
         .returning();
 
+      if (!createdExpense)
+        return res.status(500).json({ error: 'Failed to create Expense' });
+
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      const { embedding: _embedding, ...safeExpense } = createdExpense;
+
       res.status(201).json({
         message: 'Expense created successfully',
-        data: createdExpense,
+        data: safeExpense,
       });
     }
   );
@@ -97,6 +121,15 @@ export function createExpensesRouter(
           },
           db
         );
+        const embedding = await tryGenerateExpenseEmbedding(
+          {
+            title: parsedExpense.data.title,
+            category: parsedExpense.data.category,
+            merchant: parsedExpense.data.merchant,
+            notes: parsedExpense.data.notes,
+          },
+          embedRunner
+        );
         const [createdExpense] = await db
           .insert(expensesTable)
           .values({
@@ -104,11 +137,18 @@ export function createExpensesRouter(
             userId: req.user.id,
             auditStatus: auditResult.auditStatus,
             auditNotes: auditResult.auditNotes,
+            embedding: embedding,
           })
           .returning();
+        if (!createdExpense)
+          return res.status(500).json({ error: 'Failed to create Expense' });
+
+        // eslint-disable-next-line @typescript-eslint/no-unused-vars
+        const { embedding: _embedding, ...safeExpense } = createdExpense;
+
         return res.status(201).json({
           message: 'Receipt parsed and saved successfully',
-          data: createdExpense,
+          data: safeExpense,
           provider: parsedExpense.provider,
           fallbackTriggered: parsedExpense.fallbackTriggered,
         });

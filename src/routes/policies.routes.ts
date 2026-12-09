@@ -11,8 +11,16 @@ import {
   type CreatePolicyInput,
   type UpdatePolicyInput,
 } from '../schemas/policy.schema.js';
+import {
+  generateEmbedding,
+  tryGeneratingPolicyEmbedding,
+  type EmbeddingRunner,
+} from '../services/embedding.service.js';
 
-export function createPoliciesRouter(db: typeof defaultDb = defaultDb): Router {
+export function createPoliciesRouter(
+  db: typeof defaultDb = defaultDb,
+  embedRunner: EmbeddingRunner = generateEmbedding
+): Router {
   const router = Router();
   router.use(requireAuth);
 
@@ -44,14 +52,36 @@ export function createPoliciesRouter(db: typeof defaultDb = defaultDb): Router {
           .status(409)
           .json({ error: `Policy for ${category} already exists. Use Patch` });
 
+      const embedding = await tryGeneratingPolicyEmbedding(
+        {
+          category: category,
+          maxAmount: maxAmount,
+          requiresReceipt: requiresReceipt,
+          description: description,
+        },
+        embedRunner
+      );
+
       const [newPolicy] = await db
         .insert(policiesTable)
-        .values({ category, maxAmount, requiresReceipt, description, isActive })
+        .values({
+          category,
+          maxAmount,
+          requiresReceipt,
+          description,
+          isActive,
+          embedding,
+        })
         .returning();
+
+      if (!newPolicy)
+        return res.status(500).json({ error: 'Failed to create Policy' });
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      const { embedding: _embedding, ...safePolicy } = newPolicy;
 
       return res.status(201).json({
         message: 'Policy successfully created',
-        data: newPolicy,
+        data: safePolicy,
       });
     }
   );
@@ -70,18 +100,44 @@ export function createPoliciesRouter(db: typeof defaultDb = defaultDb): Router {
         //!Number.isInteger(id) to reject NaN, 0, negative numbers, and floats
         return res.status(400).json({ error: 'Invalid Policy Id' });
 
+      const [existing] = await db
+        .select()
+        .from(policiesTable)
+        .where(eq(policiesTable.id, id))
+        .limit(1);
+
+      if (!existing) {
+        return res.status(404).json({ error: 'Policy not found' });
+      }
+
+      const embedding = await tryGeneratingPolicyEmbedding(
+        {
+          category: existing.category,
+          maxAmount: req.body.maxAmount ?? existing.maxAmount,
+          requiresReceipt: req.body.requiresReceipt ?? existing.requiresReceipt,
+          description:
+            req.body.description !== undefined
+              ? req.body.description
+              : existing.description,
+        },
+        embedRunner
+      );
+
       const [updatedPolicy] = await db
         .update(policiesTable)
-        .set(req.body)
+        .set({ ...req.body, embedding })
         .where(eq(policiesTable.id, id))
         .returning();
 
       if (!updatedPolicy)
-        return res.status(404).json({ error: 'Policy not found' });
+        return res.status(404).json({ error: 'Policy update failed' });
+
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      const { embedding: _embedding, ...safePolicy } = updatedPolicy;
 
       return res
         .status(200)
-        .json({ message: 'Update successful', data: updatedPolicy });
+        .json({ message: 'Update successful', data: safePolicy });
     }
   );
   return router;

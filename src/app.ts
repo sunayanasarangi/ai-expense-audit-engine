@@ -8,6 +8,10 @@ import { createPoliciesRouter } from './routes/policies.routes.js';
 import type { ErrorRequestHandler } from 'express';
 import { db as defaultDb } from './db/index.js';
 import { parseExpenseFromText } from './services/expense-parser.service.js';
+import {
+  generateEmbedding,
+  type EmbeddingRunner,
+} from './services/embedding.service.js';
 
 /*Creates your Express application instance
  *(the central object where you attach middleware and routes).
@@ -17,7 +21,8 @@ allowing for flexibility in testing and configuration.
 */
 export function createApp(
   db: typeof defaultDb = defaultDb,
-  parserFn: ExpenseParserFn = parseExpenseFromText
+  parserFn: ExpenseParserFn = parseExpenseFromText,
+  embedRunner: EmbeddingRunner = generateEmbedding
 ): Express {
   const app = express();
 
@@ -36,8 +41,8 @@ export function createApp(
     });
   });
 
-  app.use('/expenses', createExpensesRouter(db, parserFn));
-  app.use('/policies', createPoliciesRouter(db));
+  app.use('/expenses', createExpensesRouter(db, parserFn, embedRunner));
+  app.use('/policies', createPoliciesRouter(db, embedRunner));
   app.use('/auth', authRouter);
 
   //Global Error Handling Middleware

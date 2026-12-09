@@ -1,64 +1,59 @@
-# System Architecture & Data Flow (Through Week 5 Day 2)
+# System Architecture — AI Expense Audit Engine
+
+## High-Level Request, Audit & Vector Embedding Flow
 
 ```mermaid
 flowchart TD
-    Client["Client (HTTP / JSON)"] --> Index["src/index.ts\n(Server Startup)"]
-    Index --> App["src/app.ts\ncreateApp(db, parserFn)"]
+    Client["Client / API Consumer"]
 
-    subgraph Shared["Shared & Validation Layer"]
-        Const["src/shared/constants.ts\nAllowedCategories (as const)\nEXPENSE_SYSTEM_PROMPT"]
-        Schemas["src/schemas/\nauth.schema.ts | expense.schema.ts | policy.schema.ts"]
-        ValMW["src/middleware/validate.middleware.ts\nvalidateSchema(schema)"]
-        AuthMW["src/middleware/auth.middleware.ts\nrequireAuth (401) | requireRole('admin') (403)"]
-        Const --> Schemas
+    subgraph Express["Express 5 Application (src/app.ts)"]
+        direction TB
+        MW["Middleware Pipeline\n(helmet, cors, express.json, requireAuth, requireRole, validateSchema)"]
+        AuthRouter["/auth Routes\n(register, login -> JWT)"]
+        ExpRouter["/expenses Routes\n(GET, POST, POST /parse)"]
+        PolRouter["/policies Routes\n(GET, POST [admin], PATCH [admin])"]
     end
 
-    App --> AuthMW
-    App --> ValMW
-    ValMW --> Routes
-
-    subgraph Routes["Express 5 Routers (src/routes/)"]
-        AuthR["auth.routes.ts\nPOST /auth/register\nPOST /auth/login"]
-        ExpR["expenses.routes.ts\nPOST /expenses\nPOST /expenses/parse (save?)\nGET /expenses"]
-        PolR["policies.routes.ts\nGET /policies (All Auth)\nPOST & PATCH /policies (Admin Only)"]
+    subgraph Services["Domain & AI Services (DI-Enabled)"]
+        direction TB
+        ParserSvc["expense-parser.service.ts\nGemini 3.5 Flash-Lite -> Groq Failover\n(ParserRunner DI)"]
+        AuditSvc["policy-audit.service.ts\nDeterministic Rule Evaluation\n(approved / flagged + auditNotes)"]
+        EmbedSvc["embedding.service.ts\nGemini Embedding 001 (768-dim)\nGraceful Fallback -> null\n(EmbeddingRunner DI)"]
     end
 
-    subgraph Services["Services & AI Layer (src/services/)"]
-        Parser["expense-parser.service.ts\nparseExpenseFromText(rawText, runner)"]
-        Gemini["Primary: Google Gemini\ngemini-3.5-flash-lite\n(Output.object)"]
-        Groq["Fallback: Groq\nopenai/gpt-oss-120b\n(fallbackTriggered: true)"]
-        Audit["policy-audit.service.ts\nevaluateExpenseAgainstPolicy(expense, db)"]
-
-        Parser -->|"1st Attempt"| Gemini
-        Gemini -.->|"On Error / 429"| Groq
+    subgraph NeonDB["Neon Cloud PostgreSQL + pgvector"]
+        direction TB
+        UsersTbl[("usersTable\n(id, email, passwordHash, role)")]
+        ExpensesTbl[("expensesTable\n(...fields, auditStatus, auditNotes,\nembedding vector(768) + HNSW idx)")]
+        PoliciesTbl[("policiesTable\n(category, maxAmount, requiresReceipt,\nembedding vector(768) + HNSW idx)")]
     end
 
-    ExpR -->|"POST /expenses/parse"| Parser
-    ExpR -->|"POST /expenses & parse(save:true)"| Audit
+    Client -->|HTTP + Bearer JWT| MW
+    MW --> AuthRouter
+    MW --> ExpRouter
+    MW --> PolRouter
 
-    subgraph DB["Neon Cloud PostgreSQL (src/db/schema.ts)"]
-        Users[("usersTable\nid, email, passwordHash, role")]
-        Expenses[("expensesTable\nid, userId (FK), amount, category,\nauditStatus, auditNotes (Snapshot)")]
-        Policies[("policiesTable\nid, category (unique), maxAmount,\nrequiresReceipt, isActive, createdBy (FK)")]
-    end
+    AuthRouter <--> UsersTbl
 
-    AuthR <--> Users
-    PolR <--> Policies
-    Audit -->|"Read Active Policy"| Policies
-    ExpR <-->|"Insert/Query + Audit Snapshot"| Expenses
+    ExpRouter -->|POST /parse| ParserSvc
+    ExpRouter -->|POST & save:true| AuditSvc
+    AuditSvc -->|Read Active Rule| PoliciesTbl
+    ExpRouter -->|Build & Embed Expense| EmbedSvc
+    ExpRouter <-->|Persist & Strip _embedding| ExpensesTbl
+
+    PolRouter -->|SELECT + Merge on PATCH| PoliciesTbl
+    PolRouter -->|Build & Embed Policy| EmbedSvc
+    PolRouter <-->|Persist & Strip _embedding| PoliciesTbl
 ```
 
----
+## Component Inspector
 
-## Component Inspector Reference
-
-| Layer             | File                                                                                  | Key Exports / Functions                        | Input -> Output & Responsibility                                                                                                                               |
-| :---------------- | :------------------------------------------------------------------------------------ | :--------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Entry**         | [`src/index.ts`](../src/index.ts)                                                     | `app.listen(PORT)`                             | Boots the HTTP server using production Neon DB and real AI parser defaults.                                                                                    |
-| **App Factory**   | [`src/app.ts`](../src/app.ts)                                                         | `createApp(db, parserFn)`                      | Wires JSON middleware, mounts `/auth`, `/expenses`, `/policies`, and injects dependencies for deterministic testing.                                           |
-| **Shared**        | [`src/shared/constants.ts`](../src/shared/constants.ts)                               | `AllowedCategories`, `EXPENSE_SYSTEM_PROMPT`   | Single source of truth (`as const`) shared across Drizzle `pgEnum`, Zod schemas, and AI prompts.                                                               |
-| **Auth Guard**    | [`src/middleware/auth.middleware.ts`](../src/middleware/auth.middleware.ts)           | `requireAuth`, `requireRole('admin')`          | Verifies `jose` JWT (`401`) and enforces role-based access control (`403`).                                                                                    |
-| **Validation**    | [`src/middleware/validate.middleware.ts`](../src/middleware/validate.middleware.ts)   | `validateSchema(schema)`                       | Validates `req.body` against Zod v4 schemas (`auth.schema.ts`, `expense.schema.ts`, `policy.schema.ts`) and returns `400` on invalid input.                    |
-| **AI Extraction** | [`src/services/expense-parser.service.ts`](../src/services/expense-parser.service.ts) | `parseExpenseFromText(rawText, runner)`        | Extracts structured JSON via `gemini-3.5-flash-lite` (`Output.object`) with automatic failover to `groq` (`openai/gpt-oss-120b`), throwing `503` if both fail. |
-| **Policy Audit**  | [`src/services/policy-audit.service.ts`](../src/services/policy-audit.service.ts)     | `evaluateExpenseAgainstPolicy(expense, db)`    | Evaluates submitted or parsed expenses against active category limits and receipt requirements in `policiesTable`, returning `{ auditStatus, auditNotes }`.    |
-| **Database**      | [`src/db/schema.ts`](../src/db/schema.ts)                                             | `usersTable`, `expensesTable`, `policiesTable` | Cloud Neon PostgreSQL schema storing users/roles, active category policies, and expenses with immutable audit snapshots.                                       |
+| Layer                      | Module / File                                      | Responsibility                                                                                                                                          |
+| :------------------------- | :------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Entry & App Factory**    | `src/index.ts`, `src/app.ts`                       | Configures security headers, JSON parsing, global error handling, and injects `db`, `ParserRunner`, and `EmbeddingRunner` into routers.                 |
+| **Security & Validation**  | `src/middleware/auth.middleware.ts`, `validate.ts` | Verifies JWT tokens (`requireAuth`), enforces RBAC (`requireRole('admin')`), and validates request payloads via Zod schemas.                            |
+| **Expense Parser Service** | `src/services/expense-parser.service.ts`           | Extracts structured expense JSON from unstructured text with primary Gemini -> secondary Groq failover and dynamic date injection.                      |
+| **Policy Audit Service**   | `src/services/policy-audit.service.ts`             | Evaluates expenses against active category policies (`maxAmount`, `requiresReceipt`) to compute `auditStatus` and `auditNotes`.                         |
+| **Embedding Service**      | `src/services/embedding.service.ts`                | Formats expense/policy text, generates `768`-dim vectors via `gemini-embedding-001`, validates dimensions, and degrades gracefully (`null`) on failure. |
+| **Persistence & Vectors**  | `src/db/schema.ts`, `src/db/index.ts`              | Drizzle ORM schema & pooled Neon PostgreSQL connection with `pgvector` extension, `vector(768)` columns, and HNSW `vector_cosine_ops` indexes.          |
+| **Automated Verification** | `src/index.test.ts`, `*.service.test.ts`           | 35 deterministic `node:test` unit & integration tests verifying auth, RBAC, LLM failover, policy auditing, and `pgvector` persistence.                  |

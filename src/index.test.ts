@@ -1,19 +1,24 @@
 import { describe, it, before, after, mock } from 'node:test';
-import type { Server } from 'node:http';
-import type { Express } from 'express';
+import { Server } from 'node:http';
+import { type Express } from 'express';
 import assert from 'node:assert/strict';
-import { pool } from './db/index.js';
+import { pool, db } from './db/index.js';
+import { createApp } from './app.js';
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 //named exports, hence imported within curly braces
 import { validateSchema } from './middleware/validate.js';
 import { expenseSchema } from './schemas/expense.schema.js';
+import { pushSchema } from 'drizzle-kit/api';
+import { usersTable, policiesTable, expensesTable } from './db/schema.js';
+import * as schema from './db/schema.js';
 
 import type { Request, Response, NextFunction } from 'express';
-import { usersTable } from './db/schema.js';
+
 import type { ExpenseRecord } from './db/schema.js';
 import type { CreateExpenseInput } from './schemas/expense.schema.js';
 import type { ExpenseParserFn } from './routes/expenses.routes.js';
+import type { EmbeddingRunner } from './services/embedding.service.js';
 
 const schemaDb = drizzle(pool);
 
@@ -60,14 +65,6 @@ describe('Express V5 Server and Native Aysnc Error Handling', () => {
     process.env.JWT_SECRET =
       process.env.JWT_SECRET || 'test-jwt-secret-key-at-least-32-chars-long';
 
-    const [{ createApp }, { db }, schema, { pushSchema }, { sql }] =
-      await Promise.all([
-        import('./app.js'),
-        import('./db/index.js'),
-        import('./db/schema.js'),
-        import('drizzle-kit/api'),
-        import('drizzle-orm'),
-      ]);
     const mockParser: ExpenseParserFn = async (rawText: string) => ({
       data: {
         title: 'Coffee Meeting',
@@ -81,7 +78,8 @@ describe('Express V5 Server and Native Aysnc Error Handling', () => {
       fallbackTriggered: false,
     });
     app = createApp(db, mockParser);
-
+    //running this before pushSchema ensures both local/production DB and ci-test Neon branch enable pgvector automatically!
+    await schemaDb.execute(sql`CREATE EXTENSION IF NOT EXISTS vector;`);
     const pgPush = await pushSchema(schema, schemaDb);
     await pgPush.apply();
     // Reset tables so Neon PostgreSQL starts clean on every test run
@@ -351,23 +349,10 @@ describe('POST /expenses/parse - Failover & Outage Handling', () => {
     process.env.JWT_SECRET =
       process.env.JWT_SECRET || 'test-jwt-secret-key-at-least-32-chars-long';
 
-    const [{ createApp }, { db }, schema, { pushSchema }, { sql }] =
-      await Promise.all([
-        import('./app.js'),
-        import('./db/index.js'),
-        import('./db/schema.js'),
-        import('drizzle-kit/api'),
-        import('drizzle-orm'),
-      ]);
-
     const injectedParser: ExpenseParserFn = (rawText: string) =>
       parserImplementation(rawText);
     const app = createApp(db, injectedParser);
 
-    const defaultPgPush = await pushSchema(schema, schemaDb);
-    await defaultPgPush.apply();
-    const pgPush = await pushSchema(schema, schemaDb);
-    await pgPush.apply();
     await db.execute(
       sql`TRUNCATE TABLE policies, expenses, users RESTART IDENTITY CASCADE;`
     );
@@ -657,14 +642,14 @@ describe('RBAC, Policy Management & Automated Expense Audit', () => {
     process.env.JWT_SECRET =
       process.env.JWT_SECRET || 'test-jwt-secret-key-at-least-32-chars-long';
 
-    const [{ createApp }, { db }, schema, { pushSchema }, { sql }] =
-      await Promise.all([
-        import('./app.js'),
-        import('./db/index.js'),
-        import('./db/schema.js'),
-        import('drizzle-kit/api'),
-        import('drizzle-orm'),
-      ]);
+    /*
+    const [{ createApp }, { db }, { sql }] = await Promise.all([
+      import('./app.js'),
+      import('./db/index.js'),
+
+      import('drizzle-orm'),
+    ]);
+    */
     const mockParser: ExpenseParserFn = async () => ({
       data: {
         title: 'Team dinner',
@@ -677,8 +662,6 @@ describe('RBAC, Policy Management & Automated Expense Audit', () => {
     });
     const app = createApp(db, mockParser);
 
-    const pgPush = await pushSchema(schema, schemaDb);
-    await pgPush.apply();
     await db.execute(
       sql`TRUNCATE TABLE policies, expenses, users RESTART IDENTITY CASCADE;`
     );
@@ -854,6 +837,241 @@ describe('RBAC, Policy Management & Automated Expense Audit', () => {
     assert.strictEqual(parseResponse.status, 201);
     const body = await parseResponse.json();
     assert.strictEqual(body.data.auditStatus, 'approved');
+  });
+
+  after(async () => {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => {
+        if (error) reject(error);
+        else resolve();
+      });
+    });
+  });
+});
+
+describe('Vector Embeddings and pgvector Storage', () => {
+  let server: Server;
+  let baseUrl: string;
+  let adminToken: string;
+
+  const policyPayload = {
+    category: 'Healthcare',
+    maxAmount: 1000,
+    description: 'Hospital charges capped at 1000',
+  };
+
+  before(async () => {
+    process.env.JWT_SECRET =
+      process.env.JWT_SECRET || 'test-jwt-secret-key-at-least-32-chars-long';
+
+    const mockParser: ExpenseParserFn = async () => ({
+      data: {
+        title: 'Family medical care reimbursement',
+        amount: 45,
+        category: 'Healthcare',
+        date: '2026-11-07',
+        merchant: 'Kims Multispeciality Care',
+      },
+      provider: 'gemini-3.5-flash-lite',
+      fallbackTriggered: false,
+    });
+    const mockEmbedRunner: EmbeddingRunner = async (text) =>
+      new Array(768).fill(text.includes('2500') ? 0.09 : 0.02);
+    const app = createApp(db, mockParser, mockEmbedRunner);
+
+    await db.execute(
+      sql`TRUNCATE TABLE policies, expenses, users RESTART IDENTITY CASCADE;`
+    );
+    await new Promise<void>((resolve) => {
+      server = app.listen(0, () => {
+        const address = server.address();
+        if (!address || typeof address === 'string')
+          throw new Error('Failed to get server port');
+        baseUrl = `http://localhost:${address.port}`;
+        resolve();
+      });
+    });
+    const adminResponse = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'Admin1',
+        email: 'admin1@example.com',
+        password: 'password123',
+      }),
+    });
+    assert.strictEqual(adminResponse.status, 201);
+
+    await db
+      .update(usersTable)
+      .set({ role: 'admin' })
+      .where(eq(usersTable.email, 'admin1@example.com'));
+
+    const loginResponse = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'admin1@example.com',
+        password: 'password123',
+      }),
+    });
+    assert.strictEqual(loginResponse.status, 200);
+    const adminBody = await loginResponse.json();
+    adminToken = adminBody.data.token;
+  });
+  it('POST /policies & PATCH /policies/:id store and update vector(768) without leaking embedding in HTTP JSON', async () => {
+    const response = await fetch(`${baseUrl}/policies`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify(policyPayload),
+    });
+
+    const body = await response.json();
+    assert.strictEqual(response.status, 201);
+    assert.equal('embedding' in body.data, false);
+
+    //verifies that PostgreSQL actually saved your 768-dimensional vector into the pgvector column
+
+    const [storedPolicy] = await db
+      .select()
+      .from(policiesTable)
+      .where(eq(policiesTable.category, 'Healthcare'));
+
+    assert.ok(
+      storedPolicy?.embedding,
+      'Expected embedding to be stored in pgvector'
+    );
+    assert.strictEqual(storedPolicy.embedding.length, 768);
+    assert.ok(Math.abs(storedPolicy.embedding[0]! - 0.02) < 1e-5);
+
+    const patchResponse = await fetch(
+      `${baseUrl}/policies/${storedPolicy.id}`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ maxAmount: 2500 }),
+      }
+    );
+    assert.strictEqual(patchResponse.status, 200);
+    const patchBody = (await patchResponse.json()) as {
+      data: Record<string, unknown>;
+    };
+    assert.strictEqual('embedding' in patchBody.data, false);
+    const [updatedPolicy] = await db
+      .select()
+      .from(policiesTable)
+      .where(eq(policiesTable.id, storedPolicy.id));
+
+    assert.ok(
+      updatedPolicy?.embedding,
+      'Expected updated embedding in pgvector'
+    );
+    assert.strictEqual(updatedPolicy.embedding.length, 768);
+    assert.ok(Math.abs(updatedPolicy.embedding[0]! - 0.09) < 1e-5);
+  });
+
+  it('POST /expenses & POST /expenses/parse with save: true store vector(768) in expensesTable', async () => {
+    const expenseResponse = await fetch(`${baseUrl}/expenses`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        title: 'Coffee and Cake',
+        amount: 70,
+        category: 'Food',
+        merchant: 'Tante Emma Laden',
+      }),
+    });
+    const body = (await expenseResponse.json()) as { data: { id: number } };
+    assert.strictEqual(expenseResponse.status, 201);
+    assert.equal('embedding' in body.data, false);
+
+    const [newExpense] = await db
+      .select()
+      .from(expensesTable)
+      .where(eq(expensesTable.id, body.data.id));
+
+    assert.ok(newExpense?.embedding, 'Expected embedding in pgvector');
+    assert.strictEqual(newExpense.embedding.length, 768);
+
+    const aiParsedExpenseRes = await fetch(`${baseUrl}/expenses/parse`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        rawText: 'Hospitalization at KIMS multispeciality hospital',
+        save: true,
+      }),
+    });
+    const parsedRespBody = (await aiParsedExpenseRes.json()) as {
+      data: { id: number };
+    };
+    assert.strictEqual(aiParsedExpenseRes.status, 201);
+    assert.equal('embedding' in parsedRespBody.data, false);
+
+    const [newParsedExpense] = await db
+      .select()
+      .from(expensesTable)
+      .where(eq(expensesTable.id, parsedRespBody.data.id));
+
+    assert.ok(newParsedExpense?.embedding, 'Expected embedding in pgvector');
+    assert.strictEqual(newParsedExpense.embedding.length, 768);
+  });
+
+  it('saves expense with null embedding when embedding provider fails', async () => {
+    const failingEmbeddingRunner: EmbeddingRunner = async () => {
+      throw new Error('429 Embedding quota exceeded');
+    };
+    const failingApp = createApp(db, undefined, failingEmbeddingRunner);
+
+    let tempServer: Server | undefined;
+    try {
+      const tempUrl = await new Promise<string>((resolve) => {
+        tempServer = failingApp.listen(0, () => {
+          const address = tempServer?.address();
+          if (!address || typeof address === 'string')
+            throw new Error('Failed to get temporary server port');
+          resolve(`http://localhost:${address.port}`);
+        });
+      });
+      const res = await fetch(`${tempUrl}/expenses`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          title: 'Airport Taxi',
+          amount: 35,
+          category: 'Transportation',
+        }),
+      });
+      assert.strictEqual(res.status, 201);
+      const resBody = (await res.json()) as { data: { id: number } };
+
+      const [saved] = await db
+        .select()
+        .from(expensesTable)
+        .where(eq(expensesTable.id, resBody.data.id));
+      assert.ok(saved, 'Expected expense row to be saved');
+      assert.equal(saved.embedding, null);
+    } finally {
+      if (tempServer) {
+        await new Promise<void>((resolve, reject) => {
+          tempServer?.close((err) => (err ? reject(err) : resolve()));
+        });
+      }
+    }
   });
 
   after(async () => {
