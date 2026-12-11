@@ -1,11 +1,13 @@
 import { Router } from 'express';
 import type { Request, Response } from 'express';
+import * as z from 'zod';
 
 import { validateSchema } from '../middleware/validate.js';
 
 import {
   expenseSchema,
   parseReceiptSchema,
+  searchExpensesQuerySchema,
 } from '../schemas/expense.schema.js';
 
 import {
@@ -13,12 +15,23 @@ import {
   type ParsedExpenseResult,
 } from '../services/expense-parser.service.js';
 import { evaluateExpenseAgainstPolicy } from '../services/policy-audit.service.js';
-import type { CreateExpenseInput } from '../schemas/expense.schema.js';
+import type {
+  CreateExpenseInput,
+  SearchExpensesQueryInput,
+} from '../schemas/expense.schema.js';
 import type { ParseReceiptInput } from '../schemas/expense.schema.js';
 
 import { db as defaultDb } from '../db/index.js';
 import { expensesTable } from '../db/schema.js';
-import { desc, eq } from 'drizzle-orm';
+import {
+  cosineDistance,
+  desc,
+  eq,
+  isNotNull,
+  asc,
+  and,
+  sql,
+} from 'drizzle-orm';
 import { requireAuth } from '../middleware/auth.js';
 import {
   generateEmbedding,
@@ -160,6 +173,75 @@ export function createExpensesRouter(
           fallbackTriggered: parsedExpense.fallbackTriggered,
         });
       }
+    }
+  );
+
+  //GET /search (semantic search)
+  //should be mounted above any /:id routes if you add those later, using requireAuth
+  router.get(
+    '/search',
+    async (
+      req: Request<Record<string, never>, unknown, SearchExpensesQueryInput>,
+      res: Response
+    ) => {
+      if (!req.user) return res.status(401).json({ error: 'Unauthorised' });
+      //validateSchema validates req.body. We validate the req.query using safeParse
+      const parsedQuery = searchExpensesQuerySchema.safeParse(req.query);
+      if (!parsedQuery.success) {
+        return res.status(400).json({
+          error: 'Validation failed',
+          details: z.flattenError(parsedQuery.error),
+        });
+      }
+      const { q, limit } = parsedQuery.data;
+      let queryVector: number[];
+      try {
+        queryVector = await generateEmbedding(q, embedRunner);
+      } catch (err) {
+        console.warn('Semantic search query embedding failed', err);
+        return res
+          .status(503)
+          .json({ error: 'Semantic search is temporarily unavailable' });
+      }
+
+      //Drizzle ORM helper that compiles to SQL: expenses.embedding <=> '[0.02, 0.05, ...]'
+      const distance = cosineDistance(expensesTable.embedding, queryVector);
+      //Inverts the distance back into cosine similarity (1 - (1 - cosine_similarity) = cosine_similarity),
+      // so an exact semantic match returns 1.0 instead of 0.0
+      const similarity = sql<number>`1-(${distance})`;
+
+      const matches = await db
+        .select({
+          id: expensesTable.id,
+          userId: expensesTable.userId,
+          title: expensesTable.title,
+          amount: expensesTable.amount,
+          category: expensesTable.category,
+          merchant: expensesTable.merchant,
+          notes: expensesTable.notes,
+          date: expensesTable.date,
+          auditStatus: expensesTable.auditStatus,
+          auditNotes: expensesTable.auditNotes,
+          createdAt: expensesTable.createdAt,
+          similarity,
+        })
+        .from(expensesTable)
+        .where(
+          and(
+            eq(expensesTable.userId, req.user.id),
+            isNotNull(expensesTable.embedding)
+          )
+        )
+        .orderBy(asc(distance))
+        .limit(limit);
+
+      return res.status(200).json({
+        query: q,
+        data: matches.map((row) => ({
+          ...row,
+          similarity: Number(Number(row.similarity).toFixed(4)),
+        })),
+      });
     }
   );
   return router;

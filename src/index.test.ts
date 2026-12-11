@@ -1084,4 +1084,263 @@ describe('Vector Embeddings and pgvector Storage', () => {
   });
 });
 
+describe('Semantic Search Tenant Isolation and Admin Embedding Backfill', () => {
+  let server: Server;
+  let baseUrl: string;
+  let userAToken: string;
+  let userBToken: string;
+  let adminToken: string;
+  let userAId: number;
+
+  const travelVector: number[] = new Array<number>(768).fill(0);
+  travelVector[0] = 1;
+  const foodVector: number[] = new Array<number>(768).fill(0);
+  foodVector[1] = 1;
+
+  before(async () => {
+    process.env.JWT_SECRET =
+      process.env.JWT_SECRET || 'test-jwt-secret-key-at-least-32-chars-long';
+
+    const mockParser: ExpenseParserFn = async (rawText: string) => ({
+      data: {
+        title: 'Parsed expense',
+        amount: 10,
+        category: 'Food',
+        date: '2026-12-11',
+        description: rawText,
+      },
+      provider: 'gemini-3.5-flash-lite',
+      fallbackTriggered: false,
+    });
+
+    const mockEmbedRunner: EmbeddingRunner = async (
+      text: string
+    ): Promise<number[]> => {
+      if (text.includes('OUTAGE')) {
+        throw new Error('429/network failure from Gemini');
+      }
+      const normalizedText = text.toLowerCase();
+      if (
+        normalizedText.includes('uber') ||
+        normalizedText.includes('airport') ||
+        normalizedText.includes('cab')
+      ) {
+        return travelVector;
+      }
+      return foodVector;
+    };
+
+    const app = createApp(db, mockParser, mockEmbedRunner);
+
+    await db.execute(
+      sql`TRUNCATE TABLE policies, expenses, users RESTART IDENTITY CASCADE;`
+    );
+
+    await new Promise<void>((resolve) => {
+      server = app.listen(0, () => {
+        const address = server.address();
+        if (!address || typeof address === 'string')
+          throw new Error('Failed to get server port');
+        baseUrl = `http://localhost:${address.port}`;
+        resolve();
+      });
+    });
+
+    interface AuthResponse {
+      data: {
+        token: string;
+        user: { id: number };
+      };
+    }
+
+    const users = [
+      {
+        username: 'UserA',
+        email: 'usera@example.com',
+        password: 'password123',
+      },
+      {
+        username: 'UserB',
+        email: 'userb@example.com',
+        password: 'password123',
+      },
+      {
+        username: 'AdminUser',
+        email: 'admin@example.com',
+        password: 'password123',
+      },
+    ];
+    const registeredUsers: Record<string, AuthResponse> = {};
+
+    for (const user of users) {
+      const response = await fetch(`${baseUrl}/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(user),
+      });
+      assert.strictEqual(response.status, 201);
+      registeredUsers[user.username] = (await response.json()) as AuthResponse;
+    }
+
+    await db
+      .update(usersTable)
+      .set({ role: 'admin' })
+      .where(eq(usersTable.email, 'admin@example.com'));
+
+    userAId = registeredUsers.UserA!.data.user.id;
+
+    interface LoginResponse {
+      data: {
+        token: string;
+      };
+    }
+
+    const logins: Record<string, string> = {};
+    for (const user of users) {
+      const response = await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: user.email, password: user.password }),
+      });
+      assert.strictEqual(response.status, 200);
+      const body = (await response.json()) as LoginResponse;
+      logins[user.username] = body.data.token;
+    }
+
+    userAToken = logins.UserA!;
+    userBToken = logins.UserB!;
+    adminToken = logins.AdminUser!;
+  });
+
+  it('performs semantic ranking with tenant isolation', async () => {
+    const userAExpenses = [
+      {
+        title: 'Uber ride to airport',
+        amount: 35,
+        category: 'Transportation',
+      },
+      {
+        title: "Team lunch at Domino's",
+        amount: 42,
+        category: 'Food',
+      },
+    ];
+
+    for (const expense of userAExpenses) {
+      const response = await fetch(`${baseUrl}/expenses`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${userAToken}`,
+        },
+        body: JSON.stringify(expense),
+      });
+      assert.strictEqual(response.status, 201);
+      await response.json();
+    }
+
+    const userBResponse = await fetch(`${baseUrl}/expenses`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userBToken}`,
+      },
+      body: JSON.stringify({
+        title: 'Airport cab to terminal',
+        amount: 28,
+        category: 'Transportation',
+      }),
+    });
+    assert.strictEqual(userBResponse.status, 201);
+
+    interface SearchResponse {
+      data: Array<{ title: string; similarity: number }>;
+    }
+
+    const response = await fetch(`${baseUrl}/expenses/search?q=airport%20cab`, {
+      headers: { Authorization: `Bearer ${userAToken}` },
+    });
+    const body = (await response.json()) as SearchResponse;
+
+    assert.strictEqual(response.status, 200);
+    assert.strictEqual(body.data.length, 2);
+    assert.strictEqual(body.data[0]?.title, 'Uber ride to airport');
+    assert.strictEqual(body.data[0]?.similarity, 1);
+    assert.strictEqual(body.data[1]?.title, "Team lunch at Domino's");
+    assert.strictEqual(body.data[1]?.similarity, 0);
+  });
+
+  it('returns 503 when the embedding provider is unavailable', async () => {
+    interface ErrorResponse {
+      error: string;
+    }
+
+    const response = await fetch(`${baseUrl}/expenses/search?q=OUTAGE`, {
+      headers: { Authorization: `Bearer ${userAToken}` },
+    });
+    const body = (await response.json()) as ErrorResponse;
+
+    assert.strictEqual(response.status, 503);
+    assert.strictEqual(
+      body.error,
+      'Semantic search is temporarily unavailable'
+    );
+  });
+
+  it('rejects non-admin users from embedding backfill', async () => {
+    const response = await fetch(`${baseUrl}/admin/embeddings/backfill`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${userAToken}` },
+    });
+
+    assert.strictEqual(response.status, 403);
+  });
+
+  it('performs idempotent admin embedding backfill', async () => {
+    await db.insert(expensesTable).values({
+      title: 'Backfill-only expense',
+      amount: 25,
+      category: 'Food',
+      date: '2026-12-11',
+      userId: userAId,
+      embedding: null,
+    });
+
+    interface BackfillResponse {
+      data: {
+        expenses: {
+          updated: number;
+        };
+      };
+    }
+
+    const firstResponse = await fetch(`${baseUrl}/admin/embeddings/backfill`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const firstBody = (await firstResponse.json()) as BackfillResponse;
+
+    assert.strictEqual(firstResponse.status, 200);
+    assert.ok(firstBody.data.expenses.updated >= 1);
+
+    const secondResponse = await fetch(`${baseUrl}/admin/embeddings/backfill`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const secondBody = (await secondResponse.json()) as BackfillResponse;
+
+    assert.strictEqual(secondResponse.status, 200);
+    assert.strictEqual(secondBody.data.expenses.updated, 0);
+  });
+
+  after(async () => {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => {
+        if (error) reject(error);
+        else resolve();
+      });
+    });
+  });
+});
+
 after(() => pool.end());

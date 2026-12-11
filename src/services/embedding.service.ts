@@ -74,8 +74,8 @@ export async function tryGenerateExpenseEmbedding(
   expense: {
     title: string;
     category: string;
-    merchant?: string;
-    notes?: string;
+    merchant?: string | null | undefined;
+    notes?: string | null | undefined;
   },
   runner: EmbeddingRunner = generateEmbedding
 ): Promise<Array<number> | null> {
@@ -97,7 +97,7 @@ export async function tryGeneratingPolicyEmbedding(
     category: string;
     maxAmount: number;
     requiresReceipt: boolean;
-    description?: string | null;
+    description?: string | null | undefined;
   },
   runner: EmbeddingRunner = generateEmbedding
 ): Promise<Array<number> | null> {

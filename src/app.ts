@@ -1,5 +1,6 @@
 import express, { type Express } from 'express';
 import authRouter from './routes/auth.routes.js';
+import { createAdminRouter } from './routes/admin.routes.js';
 import {
   createExpensesRouter,
   type ExpenseParserFn,
@@ -44,6 +45,7 @@ export function createApp(
   app.use('/expenses', createExpensesRouter(db, parserFn, embedRunner));
   app.use('/policies', createPoliciesRouter(db, embedRunner));
   app.use('/auth', authRouter);
+  app.use('/admin', createAdminRouter(db, embedRunner));
 
   //Global Error Handling Middleware
   //Must always stay at the very bottom so it catches errors from all routes above it).

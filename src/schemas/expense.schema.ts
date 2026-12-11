@@ -80,9 +80,19 @@ export const aiExpenseExtractionSchema = z.object({
   notes: z.string().trim().max(500).nullable(),
 });
 
+export const searchExpensesQuerySchema = z.object({
+  q: z.string().trim().min(1, 'Search query q is required').max(500),
+  //z.coerce.number() automatically converts URL query string ?limit=5 into number 5!
+  limit: z.coerce.number().int().min(1).max(10).default(10),
+});
+
 export type CreateExpenseInput = z.infer<typeof expenseSchema>;
 
 export type ParseReceiptInput = z.infer<typeof parseReceiptSchema>;
 export type AIExpenseExtractionInput = z.infer<
   typeof aiExpenseExtractionSchema
+>;
+
+export type SearchExpensesQueryInput = z.infer<
+  typeof searchExpensesQuerySchema
 >;
