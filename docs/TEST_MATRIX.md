@@ -1,0 +1,55 @@
+# Project Test Matrix (`ai-expense-audit-engine`)
+
+> **Running Reference:** Maintained across every milestone to map implemented features, edge cases, and automated `node:test` coverage.
+
+---
+
+## 1. Authentication & Tenant Isolation (Weeks 2–3)
+
+- **[Covered] User Registration & Login:** Valid email/password creates a user (`201 Created`) and returns a signed JWT (`200 OK`); duplicate emails return `409 Conflict`.
+- **[Covered] Protected Route Guard (`requireAuth`):** Calling `/expenses`, `/policies`, or `/admin` without a `Bearer` token (or with an invalid/expired token) returns `401 Unauthorized`.
+- **[Covered] Strict Tenant Isolation on Expenses:** `UserA` can only read, search, update, delete, and re-audit `UserA`'s expenses; `UserB` receives `404 Not Found` on `UserA`'s rows.
+
+---
+
+## 2. RBAC & Deterministic Policy Management (Week 3)
+
+- **[Covered] Role-Based Access Control (`requireAdmin`):** Regular `employee` users receive `403 Forbidden` on `POST /policies`, `PATCH /policies/:id`, and `POST /admin/embeddings/backfill`; `admin` users succeed (`201` / `200`).
+- **[Covered] Duplicate Policy Prevention:** Creating two policies for the same `category` (e.g., two `'Food'` policies) returns `409 Conflict` via PostgreSQL unique constraint.
+- **[Covered] Deterministic Dollar Limit (`maxAmount`):** An expense exceeding its active policy's `maxAmount` (e.g., `$60` when `Food` cap is `$50`) is automatically `flagged` with a clear limit explanation.
+- **[Covered] Deterministic Receipt Check (`requiresReceipt: true`):** When a policy has `requiresReceipt: true`, submitting an expense with missing/blank `merchant` (e.g., `merchant: null` or `'   '`) flags the expense even if `amount <= maxAmount`.
+- **[Covered] Live Rule Updates (`PATCH /policies/:id`):** Updating a policy's `maxAmount` or `requiresReceipt` immediately applies to newly created or parsed expenses.
+
+---
+
+## 3. AI Natural-Language Expense Extraction & Failover (Week 4)
+
+- **[Covered] Natural-Language Parsing (`POST /expenses/parse`):** Raw text like `"Team dinner 45"` extracts structured `{ title, amount, category, date, merchant, notes }`; `save: false` previews without DB insert (`200 OK`), while `save: true` persists and audits (`201 Created`).
+- **[Covered] Primary-to-Secondary AI Failover (`Gemini -> Groq`):** When Gemini throws a `429` rate limit or network error, `parseExpenseFromText` automatically fails over to Groq and sets `fallbackTriggered: true`.
+- **[Covered] Total Extraction Outage (`503`):** When _both_ Gemini and Groq fail during extraction, the API returns `503 Service Unavailable`.
+
+---
+
+## 4. Vector Embeddings & Semantic Expense Search (Week 5 · Days 1–4)
+
+- **[Covered] Embedding Generation & Security Stripping:** `POST /policies`, `PATCH /policies/:id`, `POST /expenses`, and `POST /expenses/parse (save: true)` store a `vector(768)` in PostgreSQL (`pgvector`) while stripping raw `embedding` arrays from HTTP JSON responses.
+- **[Covered] Graceful Embedding Degradation on Save:** If the embedding provider throws a `429` quota error during `POST /expenses`, the expense still saves (`201 Created`) with `embedding: null`.
+- **[Covered] Semantic Expense Ranking (`GET /expenses/search`):** Searching `"cab to airport"` ranks `"Uber ride to airport"` (`similarity: 1.0`) above `"Team lunch"` (`similarity: 0.0`), scoped strictly to `req.user.id`.
+- **[Covered] Search Outage Handling (`503`):** If the embedding provider fails during `GET /expenses/search`, the endpoint returns `503 Service Unavailable` instead of crashing.
+- **[Covered] Idempotent Admin Backfill (`POST /admin/embeddings/backfill`):** Backfills `embedding IS NULL` rows in batches and reports `{ processed, succeeded, failed }`; running it a second time processes `0` rows.
+
+---
+
+## 5. Hybrid Semantic Policy Matching & AI Audit Engine (Week 5 · Day 5)
+
+- **[Covered] Semantic Policy Retrieval Without Cross-Category False Positives:**
+  - _Scenario:_ `UserA` submits `"Uber ride to airport"` for `$120` under `category: 'Other'`.
+  - _Verification:_ `pgvector` (`cosineDistance`) retrieves `'Transportation'` (`$150` cap) as top match and `'Food'` (`$50` cap) as secondary neighbor. Filtering deterministic numeric checks to `idx === 0 || p.category === expense.category` approves `$120` without false-flagging against `'Food'`.
+- **[Covered] Qualitative AI Compliance Flagging (`ModelAuditRunner`):**
+  - _Scenario:_ `UserA` submits `"Client dinner with cocktails"` (`$40` under `$50` `Food` cap, `merchant: 'Bistro'`).
+  - _Verification:_ Passes deterministic numeric/receipt rules, then LLM compliance review flags `"Alcoholic beverages are non-reimbursable"` (`auditStatus: 'flagged'`).
+- **[Covered] Graceful Degradation on Double AI Audit Outage (`AUDIT_OUTAGE`):**
+  - _Scenario:_ Both Gemini and Groq throw an error during audit on a `$90` `Food` expense (`maxAmount: 50`).
+  - _Verification:_ Unlike `POST /expenses/parse` (`503`), the audit engine catches the AI outage, saves the expense (`201 Created`), and still flags the deterministic `$50.00` cap violation.
+- **[Covered] On-Demand Re-Audit & Tenant Isolation (`POST /expenses/:id/audit`):**
+  - _Scenario:_ `UserB` calls `POST /expenses/:id/audit` on `UserA`'s expense -> `404 Not Found`; `UserA` calls it -> `200 OK` returning updated `auditStatus`, `auditNotes`, and `matchedPolicies` (with `embedding` stripped).

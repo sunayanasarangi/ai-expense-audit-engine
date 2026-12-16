@@ -18,3 +18,10 @@ Extract structured expense data from unstructured receipt text:
 - date: YYYY-MM-DD format if an explicit or relative date is mentioned (e.g., if current date is 2026-12-03 and text says "yesterday", return "2026-12-02"); otherwise null (never invent or guess a date)
 - merchant: vendor or store name if present, otherwise null
 - notes: any extra relevant context if present, otherwise null.`;
+
+export const AUDIT_SYSTEM_PROMPT =
+  'You are a strict corporate expense compliance auditor. ' +
+  'Evaluate the expense against the provided company policies for qualitative violations ' +
+  '(e.g., alcohol, personal entertainment, split receipts, non-business items). ' +
+  'Respond ONLY with valid JSON matching {"status":"approved"|"flagged","notes":string|null}. ' +
+  'If approved, set notes to null. If flagged, explain the specific policy violation concisely in notes.';

@@ -14,7 +14,11 @@ import {
   parseExpenseFromText,
   type ParsedExpenseResult,
 } from '../services/expense-parser.service.js';
-import { evaluateExpenseAgainstPolicy } from '../services/policy-audit.service.js';
+import {
+  auditWithModel,
+  evaluateExpenseAgainstPolicy,
+  type ModelAuditRunner,
+} from '../services/policy-audit.service.js';
 import type {
   CreateExpenseInput,
   SearchExpensesQueryInput,
@@ -44,7 +48,8 @@ export type ExpenseParserFn = (rawText: string) => Promise<ParsedExpenseResult>;
 export function createExpensesRouter(
   db: typeof defaultDb = defaultDb,
   parseFn: ExpenseParserFn = parseExpenseFromText,
-  embedRunner: EmbeddingRunner = generateEmbedding
+  embedRunner: EmbeddingRunner = generateEmbedding,
+  modelAuditRunner: ModelAuditRunner = auditWithModel
 ): Router {
   const router = Router();
   //this ensures all endpoints require a valid JWT
@@ -59,14 +64,6 @@ export function createExpensesRouter(
       res: Response
     ) => {
       if (!req.user) return res.status(401).json({ error: 'Unauthorised' });
-      const auditResult = await evaluateExpenseAgainstPolicy(
-        {
-          amount: req.body.amount,
-          category: req.body.category,
-          merchant: req.body.merchant,
-        },
-        db
-      );
 
       const embedding = await tryGenerateExpenseEmbedding(
         {
@@ -76,6 +73,19 @@ export function createExpensesRouter(
           notes: req.body.notes,
         },
         embedRunner
+      );
+
+      const auditResult = await evaluateExpenseAgainstPolicy(
+        {
+          title: req.body.title,
+          amount: req.body.amount,
+          category: req.body.category,
+          merchant: req.body.merchant,
+          notes: req.body.notes,
+          embedding,
+        },
+        db,
+        modelAuditRunner
       );
 
       const [createdExpense] = await db
@@ -126,14 +136,6 @@ export function createExpensesRouter(
       const { rawText, save } = req.body;
       const parsedExpense = await parseFn(rawText);
       if (save) {
-        const auditResult = await evaluateExpenseAgainstPolicy(
-          {
-            amount: parsedExpense.data.amount,
-            category: parsedExpense.data.category,
-            merchant: parsedExpense.data.merchant,
-          },
-          db
-        );
         const embedding = await tryGenerateExpenseEmbedding(
           {
             title: parsedExpense.data.title,
@@ -143,6 +145,20 @@ export function createExpensesRouter(
           },
           embedRunner
         );
+
+        const auditResult = await evaluateExpenseAgainstPolicy(
+          {
+            title: parsedExpense.data.title,
+            amount: parsedExpense.data.amount,
+            category: parsedExpense.data.category,
+            merchant: parsedExpense.data.merchant,
+            notes: parsedExpense.data.notes,
+            embedding,
+          },
+          db,
+          modelAuditRunner
+        );
+
         const [createdExpense] = await db
           .insert(expensesTable)
           .values({
@@ -244,5 +260,73 @@ export function createExpensesRouter(
       });
     }
   );
+
+  //POST /:id/audit (on-demand semantic + AI compliance re-audit)
+  router.post('/:id/audit', async (req: Request, res: Response) => {
+    if (!req.user) return res.status(401).json({ error: 'Unauthorised' });
+    const rawId = Number(req.params.id);
+    if (!Number.isInteger(rawId) || rawId < 0)
+      return res.status(400).json({ error: 'Invalid expense Id' });
+
+    const [expense] = await db
+      .select()
+      .from(expensesTable)
+      .where(
+        and(eq(expensesTable.id, rawId), eq(expensesTable.userId, req.user.id))
+      );
+
+    if (!expense) return res.status(404).json({ error: 'Expense not found' });
+
+    const embedding =
+      expense.embedding && expense.embedding.length > 0
+        ? expense.embedding
+        : await tryGenerateExpenseEmbedding(
+            {
+              title: expense.title,
+              category: expense.category,
+              merchant: expense.merchant,
+              notes: expense.notes,
+            },
+            embedRunner
+          );
+
+    const auditResult = await evaluateExpenseAgainstPolicy(
+      {
+        title: expense.title,
+        amount: expense.amount,
+        category: expense.category,
+        merchant: expense.merchant,
+        notes: expense.notes,
+        embedding,
+      },
+      db,
+      modelAuditRunner
+    );
+
+    const [updatedExpense] = await db
+      .update(expensesTable)
+      .set({
+        auditStatus: auditResult.auditStatus,
+        auditNotes: auditResult.auditNotes,
+        embedding,
+      })
+      .where(
+        and(eq(expensesTable.id, rawId), eq(expensesTable.userId, req.user.id))
+      )
+      .returning();
+
+    if (!updatedExpense)
+      return res.status(500).json({ error: 'Failed to update expense audit' });
+
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { embedding: _embedding, ...safeExpense } = updatedExpense;
+
+    return res.status(200).json({
+      message: 'Expense audit completed',
+      data: safeExpense,
+      matchedPolicies: auditResult.matchedPolicies ?? [],
+    });
+  });
+
   return router;
 }

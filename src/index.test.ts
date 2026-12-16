@@ -19,6 +19,7 @@ import type { ExpenseRecord } from './db/schema.js';
 import type { CreateExpenseInput } from './schemas/expense.schema.js';
 import type { ExpenseParserFn } from './routes/expenses.routes.js';
 import type { EmbeddingRunner } from './services/embedding.service.js';
+import type { ModelAuditRunner } from './services/policy-audit.service.js';
 
 const schemaDb = drizzle(pool);
 
@@ -52,6 +53,81 @@ interface SavedParsedExpenseResponse {
   fallbackTriggered: boolean;
 }
 
+const mockParser: ExpenseParserFn = async (rawText: string) => {
+  if (rawText.includes('Team dinner')) {
+    return {
+      data: {
+        title: 'Team dinner',
+        amount: 45,
+        category: 'Food',
+        date: '2026-12-07',
+      },
+      provider: 'gemini-3.5-flash-lite',
+      fallbackTriggered: false,
+    };
+  }
+  if (rawText.includes('Hospitalization')) {
+    return {
+      data: {
+        title: 'Family medical care reimbursement',
+        amount: 45,
+        category: 'Healthcare',
+        date: '2026-11-07',
+        merchant: 'Kims Multispeciality Care',
+      },
+      provider: 'gemini-3.5-flash-lite',
+      fallbackTriggered: false,
+    };
+  }
+  return {
+    data: {
+      title: 'Coffee Meeting',
+      amount: 14.5,
+      category: 'Food',
+      merchant: 'Starbucks',
+      description: rawText,
+      date: new Date().toISOString(),
+    },
+    provider: 'gemini-3.5-flash-lite',
+    fallbackTriggered: false,
+  };
+};
+
+const travelVector: number[] = new Array<number>(768).fill(0);
+travelVector[0] = 1;
+const foodVector: number[] = new Array<number>(768).fill(0);
+foodVector[1] = 1;
+
+const mockEmbedRunner: EmbeddingRunner = async (
+  text: string
+): Promise<number[]> => {
+  if (text.includes('OUTAGE')) {
+    throw new Error('429/network failure from Gemini');
+  }
+  const normalizedText = text.toLowerCase();
+  if (
+    normalizedText.includes('uber') ||
+    normalizedText.includes('airport') ||
+    normalizedText.includes('cab')
+  ) {
+    return travelVector;
+  }
+  return foodVector;
+};
+
+const mockModelAuditRunner: ModelAuditRunner = async (_model, prompt) => {
+  if (prompt.includes('AUDIT_OUTAGE')) {
+    throw new Error('Provider unavailable');
+  }
+  if (prompt.toLowerCase().includes('cocktails')) {
+    return {
+      status: 'flagged',
+      notes: 'Alcoholic beverages are non-reimbursable',
+    };
+  }
+  return { status: 'approved', notes: null };
+};
+
 describe('Express V5 Server and Native Aysnc Error Handling', () => {
   let server: Server;
   let baseUrl: string;
@@ -64,19 +140,6 @@ describe('Express V5 Server and Native Aysnc Error Handling', () => {
     //set JWT_SECRET so tests pass even in CI without a .env file
     process.env.JWT_SECRET =
       process.env.JWT_SECRET || 'test-jwt-secret-key-at-least-32-chars-long';
-
-    const mockParser: ExpenseParserFn = async (rawText: string) => ({
-      data: {
-        title: 'Coffee Meeting',
-        amount: 14.5,
-        category: 'Food',
-        merchant: 'Starbucks',
-        description: rawText,
-        date: new Date().toISOString(),
-      },
-      provider: 'gemini-3.5-flash-lite',
-      fallbackTriggered: false,
-    });
     app = createApp(db, mockParser);
     //running this before pushSchema ensures both local/production DB and ci-test Neon branch enable pgvector automatically!
     await schemaDb.execute(sql`CREATE EXTENSION IF NOT EXISTS vector;`);
@@ -631,6 +694,7 @@ describe('RBAC, Policy Management & Automated Expense Audit', () => {
   let baseUrl: string;
   let employeeToken: string;
   let adminToken: string;
+  let createdPolicyId: 0;
   const policyPayload = {
     category: 'Food',
     maxAmount: 25,
@@ -642,25 +706,12 @@ describe('RBAC, Policy Management & Automated Expense Audit', () => {
     process.env.JWT_SECRET =
       process.env.JWT_SECRET || 'test-jwt-secret-key-at-least-32-chars-long';
 
-    /*
-    const [{ createApp }, { db }, { sql }] = await Promise.all([
-      import('./app.js'),
-      import('./db/index.js'),
-
-      import('drizzle-orm'),
-    ]);
-    */
-    const mockParser: ExpenseParserFn = async () => ({
-      data: {
-        title: 'Team dinner',
-        amount: 45,
-        category: 'Food',
-        date: '2026-12-07',
-      },
-      provider: 'gemini-3.5-flash-lite',
-      fallbackTriggered: false,
-    });
-    const app = createApp(db, mockParser);
+    const app = createApp(
+      db,
+      mockParser,
+      mockEmbedRunner,
+      mockModelAuditRunner
+    );
 
     await db.execute(
       sql`TRUNCATE TABLE policies, expenses, users RESTART IDENTITY CASCADE;`
@@ -743,6 +794,7 @@ describe('RBAC, Policy Management & Automated Expense Audit', () => {
 
     assert.strictEqual(response.status, 201);
     const body = await response.json();
+    createdPolicyId = body.data.id;
     assert.strictEqual(body.data.id, 1);
 
     const duplicateResponse = await fetch(`${baseUrl}/policies`, {
@@ -814,14 +866,17 @@ describe('RBAC, Policy Management & Automated Expense Audit', () => {
   });
 
   it('PATCH /policies/:id updates a policy and POST /expenses/parse audits against the updated rule', async () => {
-    const updateResponse = await fetch(`${baseUrl}/policies/1`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminToken}`,
-      },
-      body: JSON.stringify({ maxAmount: 100, requiresReceipt: false }),
-    });
+    const updateResponse = await fetch(
+      `${baseUrl}/policies/${createdPolicyId}`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ maxAmount: 100, requiresReceipt: false }),
+      }
+    );
 
     assert.strictEqual(updateResponse.status, 200);
 
@@ -863,18 +918,6 @@ describe('Vector Embeddings and pgvector Storage', () => {
   before(async () => {
     process.env.JWT_SECRET =
       process.env.JWT_SECRET || 'test-jwt-secret-key-at-least-32-chars-long';
-
-    const mockParser: ExpenseParserFn = async () => ({
-      data: {
-        title: 'Family medical care reimbursement',
-        amount: 45,
-        category: 'Healthcare',
-        date: '2026-11-07',
-        merchant: 'Kims Multispeciality Care',
-      },
-      provider: 'gemini-3.5-flash-lite',
-      fallbackTriggered: false,
-    });
     const mockEmbedRunner: EmbeddingRunner = async (text) =>
       new Array(768).fill(text.includes('2500') ? 0.09 : 0.02);
     const app = createApp(db, mockParser, mockEmbedRunner);
@@ -1092,43 +1135,9 @@ describe('Semantic Search Tenant Isolation and Admin Embedding Backfill', () => 
   let adminToken: string;
   let userAId: number;
 
-  const travelVector: number[] = new Array<number>(768).fill(0);
-  travelVector[0] = 1;
-  const foodVector: number[] = new Array<number>(768).fill(0);
-  foodVector[1] = 1;
-
   before(async () => {
     process.env.JWT_SECRET =
       process.env.JWT_SECRET || 'test-jwt-secret-key-at-least-32-chars-long';
-
-    const mockParser: ExpenseParserFn = async (rawText: string) => ({
-      data: {
-        title: 'Parsed expense',
-        amount: 10,
-        category: 'Food',
-        date: '2026-12-11',
-        description: rawText,
-      },
-      provider: 'gemini-3.5-flash-lite',
-      fallbackTriggered: false,
-    });
-
-    const mockEmbedRunner: EmbeddingRunner = async (
-      text: string
-    ): Promise<number[]> => {
-      if (text.includes('OUTAGE')) {
-        throw new Error('429/network failure from Gemini');
-      }
-      const normalizedText = text.toLowerCase();
-      if (
-        normalizedText.includes('uber') ||
-        normalizedText.includes('airport') ||
-        normalizedText.includes('cab')
-      ) {
-        return travelVector;
-      }
-      return foodVector;
-    };
 
     const app = createApp(db, mockParser, mockEmbedRunner);
 
@@ -1331,6 +1340,244 @@ describe('Semantic Search Tenant Isolation and Admin Embedding Backfill', () => 
 
     assert.strictEqual(secondResponse.status, 200);
     assert.strictEqual(secondBody.data.expenses.updated, 0);
+  });
+
+  after(async () => {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => {
+        if (error) reject(error);
+        else resolve();
+      });
+    });
+  });
+});
+
+describe('Semantic Policy Matching and On-Demand Expense Audit', () => {
+  let server: Server;
+  let baseUrl: string;
+  let userAToken: string;
+  let userBToken: string;
+  let userAExpenseId: number;
+
+  before(async () => {
+    process.env.JWT_SECRET =
+      process.env.JWT_SECRET || 'test-jwt-secret-key-at-least-32-chars-long';
+
+    const app = createApp(
+      db,
+      mockParser,
+      mockEmbedRunner,
+      mockModelAuditRunner
+    );
+
+    await new Promise<void>((resolve) => {
+      server = app.listen(0, () => {
+        const address = server.address();
+        if (!address || typeof address === 'string')
+          throw new Error('Failed to get server port');
+        baseUrl = `http://localhost:${address.port}`;
+        resolve();
+      });
+    });
+
+    const testUsers = [
+      {
+        username: 'UserA',
+        email: `semantic-audit-usera-${Date.now()}@example.com`,
+        password: 'password123',
+      },
+      {
+        username: 'UserB',
+        email: `semantic-audit-userb-${Date.now()}@example.com`,
+        password: 'password123',
+      },
+    ];
+
+    interface LoginResponse {
+      data: {
+        token: string;
+      };
+    }
+
+    const tokens: string[] = [];
+    for (const user of testUsers) {
+      const registerResponse = await fetch(`${baseUrl}/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(user),
+      });
+      assert.strictEqual(registerResponse.status, 201);
+
+      const loginResponse = await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: user.email,
+          password: user.password,
+        }),
+      });
+      assert.strictEqual(loginResponse.status, 200);
+      const loginBody = (await loginResponse.json()) as LoginResponse;
+      tokens.push(loginBody.data.token);
+    }
+
+    userAToken = tokens[0]!;
+    userBToken = tokens[1]!;
+
+    const activePolicies = [
+      {
+        category: 'Transportation' as const,
+        maxAmount: 150,
+        requiresReceipt: false,
+        description: 'Airport rides and cabs up to $150',
+        isActive: true,
+        embedding: travelVector,
+      },
+      {
+        category: 'Food' as const,
+        maxAmount: 50,
+        requiresReceipt: false,
+        description: 'Team meals and client lunches up to $50',
+        isActive: true,
+        embedding: foodVector,
+      },
+    ];
+
+    for (const policy of activePolicies) {
+      await db
+        .insert(policiesTable)
+        .values(policy)
+        .onConflictDoUpdate({
+          target: policiesTable.category,
+          set: {
+            maxAmount: policy.maxAmount,
+            requiresReceipt: policy.requiresReceipt,
+            description: policy.description,
+            isActive: policy.isActive,
+            embedding: policy.embedding,
+          },
+        });
+    }
+  });
+
+  it('matches semantic transportation policy without cross-category false positives', async () => {
+    interface CreateExpenseResponse {
+      data: {
+        id: number;
+        auditStatus: string;
+      };
+    }
+
+    const response = await fetch(`${baseUrl}/expenses`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userAToken}`,
+      },
+      body: JSON.stringify({
+        title: 'Uber ride to airport',
+        category: 'Other',
+        amount: 120,
+        date: '2026-12-14',
+        merchant: 'Uber',
+      }),
+    });
+    const body = (await response.json()) as CreateExpenseResponse;
+
+    assert.strictEqual(response.status, 201);
+    assert.strictEqual(body.data.auditStatus, 'approved');
+    userAExpenseId = body.data.id;
+  });
+
+  it('flags qualitative AI policy violations', async () => {
+    interface CreateExpenseResponse {
+      data: {
+        auditStatus: string;
+        auditNotes: string | null;
+      };
+    }
+
+    const response = await fetch(`${baseUrl}/expenses`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userAToken}`,
+      },
+      body: JSON.stringify({
+        title: 'Client dinner with cocktails',
+        category: 'Food',
+        amount: 40,
+        date: '2026-12-14',
+        merchant: 'Bistro',
+        notes: 'Ordered two cocktails',
+      }),
+    });
+    const body = (await response.json()) as CreateExpenseResponse;
+
+    assert.strictEqual(response.status, 201);
+    assert.strictEqual(body.data.auditStatus, 'flagged');
+    assert.ok(body.data.auditNotes?.includes('Alcoholic beverages'));
+  });
+
+  it('retains deterministic policy violations during double AI outage', async () => {
+    interface CreateExpenseResponse {
+      data: {
+        auditStatus: string;
+        auditNotes: string | null;
+      };
+    }
+
+    const response = await fetch(`${baseUrl}/expenses`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userAToken}`,
+      },
+      body: JSON.stringify({
+        title: 'Over-limit lunch AUDIT_OUTAGE',
+        category: 'Food',
+        amount: 90,
+        date: '2026-12-14',
+        merchant: 'Cafe',
+      }),
+    });
+    const body = (await response.json()) as CreateExpenseResponse;
+
+    assert.strictEqual(response.status, 201);
+    assert.strictEqual(body.data.auditStatus, 'flagged');
+    assert.ok(body.data.auditNotes?.includes('$50'));
+  });
+
+  it('re-audits on demand while enforcing tenant isolation', async () => {
+    interface AuditResponse {
+      data: {
+        id: number;
+      };
+      matchedPolicies: unknown[];
+    }
+
+    const userBResponse = await fetch(
+      `${baseUrl}/expenses/${userAExpenseId}/audit`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${userBToken}` },
+      }
+    );
+    assert.strictEqual(userBResponse.status, 404);
+
+    const userAResponse = await fetch(
+      `${baseUrl}/expenses/${userAExpenseId}/audit`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${userAToken}` },
+      }
+    );
+    const body = (await userAResponse.json()) as AuditResponse;
+
+    assert.strictEqual(userAResponse.status, 200);
+    assert.strictEqual(body.data.id, userAExpenseId);
+    assert.ok(Array.isArray(body.matchedPolicies));
+    assert.ok(body.matchedPolicies.length >= 1);
   });
 
   after(async () => {

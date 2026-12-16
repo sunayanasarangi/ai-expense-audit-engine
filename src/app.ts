@@ -13,6 +13,10 @@ import {
   generateEmbedding,
   type EmbeddingRunner,
 } from './services/embedding.service.js';
+import {
+  auditWithModel,
+  type ModelAuditRunner,
+} from './services/policy-audit.service.js';
 
 /*Creates your Express application instance
  *(the central object where you attach middleware and routes).
@@ -23,7 +27,8 @@ allowing for flexibility in testing and configuration.
 export function createApp(
   db: typeof defaultDb = defaultDb,
   parserFn: ExpenseParserFn = parseExpenseFromText,
-  embedRunner: EmbeddingRunner = generateEmbedding
+  embedRunner: EmbeddingRunner = generateEmbedding,
+  modelAuditRunner: ModelAuditRunner = auditWithModel
 ): Express {
   const app = express();
 
@@ -42,7 +47,10 @@ export function createApp(
     });
   });
 
-  app.use('/expenses', createExpensesRouter(db, parserFn, embedRunner));
+  app.use(
+    '/expenses',
+    createExpensesRouter(db, parserFn, embedRunner, modelAuditRunner)
+  );
   app.use('/policies', createPoliciesRouter(db, embedRunner));
   app.use('/auth', authRouter);
   app.use('/admin', createAdminRouter(db, embedRunner));
