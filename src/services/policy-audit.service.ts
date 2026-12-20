@@ -8,7 +8,7 @@ import { AllowedCategories, AUDIT_SYSTEM_PROMPT } from '../shared/constants.js';
 import { db as defaultDB } from '../db/index.js';
 import { and, cosineDistance, eq, isNotNull, asc } from 'drizzle-orm';
 import { policiesTable } from '../db/schema.js';
-import { generateText, Output, type LanguageModel } from 'ai';
+import { generateText, Output } from 'ai';
 import { google } from '@ai-sdk/google';
 import { groq } from '@ai-sdk/groq';
 
@@ -17,17 +17,24 @@ const aiAuditResponseSchema = z.object({
   notes: z.string().nullable(),
 });
 
+export type AiProviderName =
+  'gemini-3.5-flash-lite' | 'groq-openai/gpt-oss-120b';
+
 export type AiAuditVerdict = z.infer<typeof aiAuditResponseSchema>;
 
 export type ModelAuditRunner = (
-  model: LanguageModel,
+  provider: AiProviderName,
   prompt: string
 ) => Promise<AiAuditVerdict>;
 
 export async function auditWithModel(
-  model: LanguageModel,
+  provider: AiProviderName,
   prompt: string
 ): Promise<AiAuditVerdict> {
+  const model =
+    provider === 'gemini-3.5-flash-lite'
+      ? google('gemini-3.5-flash-lite')
+      : groq('openai/gpt-oss-120b');
   const { output } = await generateText({
     model,
     output: Output.object({ schema: aiAuditResponseSchema }),
@@ -43,13 +50,13 @@ export async function defaultAuditRunner(
   runner: ModelAuditRunner = auditWithModel
 ): Promise<AiAuditVerdict> {
   try {
-    return await runner(google('gemini-3.5-flash-lite'), prompt);
+    return await runner('gemini-3.5-flash-lite', prompt);
   } catch (primaryError) {
     console.warn(
       'Policy audit Gemini failed, falling back to Groq',
       primaryError
     );
-    return await runner(groq('groq-openai/gpt-oss-120b'), prompt);
+    return await runner('groq-openai/gpt-oss-120b', prompt);
   }
 }
 
