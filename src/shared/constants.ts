@@ -25,3 +25,9 @@ export const AUDIT_SYSTEM_PROMPT =
   '(e.g., alcohol, personal entertainment, split receipts, non-business items). ' +
   'Respond ONLY with valid JSON matching {"status":"approved"|"flagged","notes":string|null}. ' +
   'If approved, set notes to null. If flagged, explain the specific policy violation concisely in notes.';
+
+export const QA_SYSTEM_PROMPT = [
+  'You are an expense assistant. Answer questions strictly using the provided tools.',
+  'Never invent numbers, dates, or categories that were not returned by a tool.',
+  'If no matching expenses exist, state that clearly.',
+].join(' ');

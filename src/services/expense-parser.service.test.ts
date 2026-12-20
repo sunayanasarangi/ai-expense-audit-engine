@@ -7,7 +7,7 @@ import {
 
 describe('parseExpenseFromText', () => {
   it('should parse expense from text using the default model extractor', async () => {
-    const mockRunner: ModelExtractorFunction = async (model, rawText) => ({
+    const mockRunner: ModelExtractorFunction = async (_provider, rawText) => ({
       title: 'Coffee Meeting',
       amount: 14.5,
       category: 'Food',

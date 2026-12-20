@@ -20,6 +20,14 @@ import type { CreateExpenseInput } from './schemas/expense.schema.js';
 import type { ExpenseParserFn } from './routes/expenses.routes.js';
 import type { EmbeddingRunner } from './services/embedding.service.js';
 import type { ModelAuditRunner } from './services/policy-audit.service.js';
+import type {
+  ExpenseQaFn,
+  ModelQaRunner,
+} from './services/expense-qa.service.js';
+import {
+  askExpensesWithTools,
+  createExpenseTools,
+} from './services/expense-qa.service.js';
 
 const schemaDb = drizzle(pool);
 
@@ -1578,6 +1586,327 @@ describe('Semantic Policy Matching and On-Demand Expense Audit', () => {
     assert.strictEqual(body.data.id, userAExpenseId);
     assert.ok(Array.isArray(body.matchedPolicies));
     assert.ok(body.matchedPolicies.length >= 1);
+  });
+
+  after(async () => {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => {
+        if (error) reject(error);
+        else resolve();
+      });
+    });
+  });
+});
+
+describe('Expense Q&A with Provider Failover', () => {
+  let server: Server;
+  let baseUrl: string;
+  let userAToken: string;
+  let userBToken: string;
+  let userAId: number;
+
+  const mockQaRunner: ModelQaRunner = async (
+    provider,
+    system,
+    question,
+    _tools
+  ) => {
+    assert.match(system, /Current date: \d{4}-\d{2}-\d{2}\./);
+    if (question.includes('QA_OUTAGE')) {
+      throw new Error('AI Q&A provider unavailable');
+    }
+    if (question.includes('FAILOVER_TEST')) {
+      if (provider === 'gemini-3.5-flash-lite') {
+        throw new Error('429 Rate limit exceeded');
+      }
+      return {
+        text: 'Fallback Groq response',
+        toolsUsed: ['searchTransactions'],
+      };
+    }
+    return {
+      text: 'Total Food spend is $50.00',
+      toolsUsed: ['getMonthlySpendByCategory'],
+    };
+  };
+
+  const qaFn: ExpenseQaFn = (userId, question) =>
+    askExpensesWithTools(db, userId, question, mockQaRunner);
+
+  before(async () => {
+    process.env.JWT_SECRET =
+      process.env.JWT_SECRET || 'test-jwt-secret-key-at-least-32-chars-long';
+
+    const app = createApp(
+      db,
+      mockParser,
+      mockEmbedRunner,
+      mockModelAuditRunner,
+      qaFn
+    );
+
+    await new Promise<void>((resolve) => {
+      server = app.listen(0, () => {
+        const address = server.address();
+        if (!address || typeof address === 'string')
+          throw new Error('Failed to get server port');
+        baseUrl = `http://localhost:${address.port}`;
+        resolve();
+      });
+    });
+
+    const testUsers = [
+      {
+        username: 'UserA',
+        email: `qa-usera-${Date.now()}@example.com`,
+        password: 'password123',
+      },
+      {
+        username: 'UserB',
+        email: `qa-userb-${Date.now()}@example.com`,
+        password: 'password123',
+      },
+    ];
+
+    interface LoginResponse {
+      data: {
+        token: string;
+        user: { id: number };
+      };
+    }
+
+    const tokens: string[] = [];
+    const userIds: number[] = [];
+
+    for (const user of testUsers) {
+      const registerResponse = await fetch(`${baseUrl}/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(user),
+      });
+      assert.strictEqual(registerResponse.status, 201);
+
+      const loginResponse = await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: user.email,
+          password: user.password,
+        }),
+      });
+      assert.strictEqual(loginResponse.status, 200);
+      const loginBody = (await loginResponse.json()) as LoginResponse;
+      tokens.push(loginBody.data.token);
+      userIds.push(loginBody.data.user.id);
+    }
+
+    userAToken = tokens[0]!;
+    userBToken = tokens[1]!;
+    userAId = userIds[0]!;
+
+    const userAExpense = await fetch(`${baseUrl}/expenses`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userAToken}`,
+      },
+      body: JSON.stringify({
+        title: 'Restaurant expenses',
+        category: 'Food',
+        amount: 50,
+        date: '2026-12-10',
+        merchant: 'MacDonalds',
+      }),
+    });
+    assert.strictEqual(userAExpense.status, 201);
+
+    const userBExpense = await fetch(`${baseUrl}/expenses`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userBToken}`,
+      },
+      body: JSON.stringify({
+        title: 'Team Lunch',
+        category: 'Food',
+        amount: 900,
+        date: '2026-12-11',
+        merchant: 'The Magestic Menu',
+      }),
+    });
+    assert.strictEqual(userBExpense.status, 201);
+  });
+
+  it('guards authentication and validates Q&A questions', async () => {
+    const unauthenticatedResponse = await fetch(`${baseUrl}/expenses/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: 'How much did I spend?' }),
+    });
+    assert.strictEqual(unauthenticatedResponse.status, 401);
+
+    const invalidResponse = await fetch(`${baseUrl}/expenses/ask`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userAToken}`,
+      },
+      body: JSON.stringify({ question: ' ' }),
+    });
+    assert.strictEqual(invalidResponse.status, 400);
+  });
+
+  it('returns a grounded primary-provider Q&A response', async () => {
+    interface QaResponse {
+      data: {
+        answer: string;
+        toolsUsed: Array<string>;
+        provider: string;
+        fallbackTriggered: boolean;
+      };
+    }
+
+    const response = await fetch(`${baseUrl}/expenses/ask`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userAToken}`,
+      },
+      body: JSON.stringify({
+        question: 'How much did I spend on Food in December 2026?',
+      }),
+    });
+    const body = (await response.json()) as QaResponse;
+
+    assert.strictEqual(response.status, 200);
+    assert.ok(body.data.answer.includes('50'));
+    assert.ok(!body.data.answer.includes('900'));
+    assert.deepStrictEqual(body.data.toolsUsed, ['getMonthlySpendByCategory']);
+    assert.strictEqual(body.data.provider, 'gemini-3.5-flash-lite');
+    assert.strictEqual(body.data.fallbackTriggered, false);
+  });
+
+  it('fails over from the primary to the secondary Q&A provider', async () => {
+    interface QaResponse {
+      data: {
+        provider: string;
+        fallbackTriggered: boolean;
+        toolsUsed: Array<string>;
+      };
+    }
+
+    const response = await fetch(`${baseUrl}/expenses/ask`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userAToken}`,
+      },
+      body: JSON.stringify({
+        question: 'Find coffee transactions FAILOVER_TEST',
+      }),
+    });
+    const body = (await response.json()) as QaResponse;
+
+    assert.strictEqual(response.status, 200);
+    assert.strictEqual(body.data.fallbackTriggered, true);
+    assert.strictEqual(body.data.provider, 'groq-openai/gpt-oss-120b');
+    assert.deepStrictEqual(body.data.toolsUsed, ['searchTransactions']);
+  });
+
+  it('returns 503 when both Q&A providers are unavailable', async () => {
+    interface ErrorResponse {
+      error: string;
+    }
+
+    const response = await fetch(`${baseUrl}/expenses/ask`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userAToken}`,
+      },
+      body: JSON.stringify({
+        question: 'Analyze my spending QA_OUTAGE',
+      }),
+    });
+    const body = (await response.json()) as ErrorResponse;
+
+    assert.strictEqual(response.status, 503);
+    assert.strictEqual(
+      body.error,
+      'All AI Q&A providers are currently unavailable'
+    );
+  });
+
+  it('executes Drizzle tools scoped strictly to userId and runtime rules', async () => {
+    const octExpense = await fetch(`${baseUrl}/expenses`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userAToken}`,
+      },
+      body: JSON.stringify({
+        title: 'Train ticket',
+        category: 'Transportation',
+        amount: 20,
+        date: '2026-10-15',
+        merchant: 'Metro Rail',
+      }),
+    });
+    assert.strictEqual(octExpense.status, 201);
+
+    const tools = createExpenseTools(db, userAId);
+
+    const callTool = <TInput, TOutput>(
+      t: {
+        execute?: (
+          input: TInput,
+          options: never
+        ) => PromiseLike<TOutput> | TOutput;
+      },
+      input: TInput
+    ) => t.execute!(input, {} as never);
+
+    // 1. getMonthlySpendByCategory: sums UserA's Food ($50) and excludes UserB ($900)
+    const monthlyRows = await callTool(tools.getMonthlySpendByCategory, {
+      year: 2026,
+      month: 12,
+    });
+    assert.deepStrictEqual(monthlyRows, [{ category: 'Food', total: 50 }]);
+    // 2. searchTransactions: matches UserA's merchant, honors category & limit, blocks UserB
+    const foodMatches = await callTool(tools.searchTransactions, {
+      query: 'mac',
+      category: 'Food',
+      limit: 5,
+    });
+    assert.ok(Array.isArray(foodMatches));
+    assert.strictEqual(foodMatches.length, 1);
+    assert.strictEqual(foodMatches[0]?.amount, 50);
+
+    const otherUserMatches = await callTool(tools.searchTransactions, {
+      query: 'Magestic',
+      limit: 10,
+    });
+    assert.deepStrictEqual(otherUserMatches, []);
+    // 3. compareMonths: point-to-point (skips 2026-11), signed delta, empty month -> 0
+    const octVsDec = await callTool(tools.compareMonths, {
+      monthA: '2026-10',
+      monthB: '2026-12',
+    });
+    assert.deepStrictEqual(octVsDec, {
+      monthA: { month: '2026-10', total: 20, count: 1 },
+      monthB: { month: '2026-12', total: 50, count: 1 },
+      difference: 30,
+    });
+
+    const decVsEmptyNov = await callTool(tools.compareMonths, {
+      monthA: '2026-12',
+      monthB: '2026-11',
+    });
+    assert.deepStrictEqual(decVsEmptyNov, {
+      monthA: { month: '2026-12', total: 50, count: 1 },
+      monthB: { month: '2026-11', total: 0, count: 0 },
+      difference: -50,
+    });
   });
 
   after(async () => {

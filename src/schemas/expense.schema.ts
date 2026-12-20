@@ -86,6 +86,10 @@ export const searchExpensesQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(10).default(10),
 });
 
+export const askExpenseSchema = z.object({
+  question: z.string().trim().min(3, 'Question is required').max(500),
+});
+
 export type CreateExpenseInput = z.infer<typeof expenseSchema>;
 
 export type ParseReceiptInput = z.infer<typeof parseReceiptSchema>;
@@ -96,3 +100,5 @@ export type AIExpenseExtractionInput = z.infer<
 export type SearchExpensesQueryInput = z.infer<
   typeof searchExpensesQuerySchema
 >;
+
+export type AskExpenseSchema = z.infer<typeof askExpenseSchema>;

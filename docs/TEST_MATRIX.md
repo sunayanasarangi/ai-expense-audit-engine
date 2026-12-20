@@ -1,6 +1,6 @@
 # Project Test Matrix (`ai-expense-audit-engine`)
 
-> **Running Reference:** Maintained across every milestone to map implemented features, edge cases, and automated `node:test` coverage.
+> **Running Reference:** Maintained across every milestone to map implemented features, edge cases, and automated `node:test` coverage (**48 passing tests**).
 
 ---
 
@@ -53,3 +53,16 @@
   - _Verification:_ Unlike `POST /expenses/parse` (`503`), the audit engine catches the AI outage, saves the expense (`201 Created`), and still flags the deterministic `$50.00` cap violation.
 - **[Covered] On-Demand Re-Audit & Tenant Isolation (`POST /expenses/:id/audit`):**
   - _Scenario:_ `UserB` calls `POST /expenses/:id/audit` on `UserA`'s expense -> `404 Not Found`; `UserA` calls it -> `200 OK` returning updated `auditStatus`, `auditNotes`, and `matchedPolicies` (with `embedding` stripped).
+
+---
+
+## 6. Tool-Calling Expense Q&A & Failover (`POST /expenses/ask`)
+
+- **[Covered] Authentication & Input Validation:** Unauthenticated calls to `POST /expenses/ask` return `401 Unauthorized`; whitespace-only questions (`question: ' '`) return `400 Bad Request`.
+- **[Covered] Grounded Primary-Provider Response (`gemini-3.5-flash-lite`):** Returns `200 OK` with `provider: 'gemini-3.5-flash-lite'`, `fallbackTriggered: false`, and `toolsUsed: ['getMonthlySpendByCategory']`, injecting runtime `Current date: YYYY-MM-DD.` into `system`.
+- **[Covered] Provider Failover (`Gemini -> Groq`):** On primary `429` error (`FAILOVER_TEST`), fails over sequentially to `'groq-openai/gpt-oss-120b'` with `fallbackTriggered: true` and `toolsUsed: ['searchTransactions']`.
+- **[Covered] Dual-Provider Q&A Outage (`503`):** When both providers fail (`QA_OUTAGE`), returns `503 Service Unavailable` with error `'All AI Q&A providers are currently unavailable'`.
+- **[Covered] Drizzle Tool Execution & Tenant Isolation (`createExpenseTools`):**
+  - `getMonthlySpendByCategory({ year: 2026, month: 12 })` sums `UserA`'s `Food` spend (`50`) and excludes `UserB`'s `900`.
+  - `searchTransactions` matches `UserA`'s merchant case-insensitively (`'mac'` -> `1` match, `amount: 50`) and excludes `UserB`'s `'Magestic'` (`[]`).
+  - `compareMonths` performs point-to-point comparison (`2026-10` vs `2026-12` skips `2026-11`, returning `difference: 30`), defaults empty months (`2026-11`) to `{ total: 0, count: 0 }`, and preserves negative signed deltas (`difference: -50`).

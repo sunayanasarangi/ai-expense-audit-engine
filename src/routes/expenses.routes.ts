@@ -5,6 +5,7 @@ import * as z from 'zod';
 import { validateSchema } from '../middleware/validate.js';
 
 import {
+  askExpenseSchema,
   expenseSchema,
   parseReceiptSchema,
   searchExpensesQuerySchema,
@@ -20,6 +21,7 @@ import {
   type ModelAuditRunner,
 } from '../services/policy-audit.service.js';
 import type {
+  AskExpenseSchema,
   CreateExpenseInput,
   SearchExpensesQueryInput,
 } from '../schemas/expense.schema.js';
@@ -42,6 +44,11 @@ import {
   tryGenerateExpenseEmbedding,
   type EmbeddingRunner,
 } from '../services/embedding.service.js';
+import {
+  askExpensesWithTools,
+  type ExpenseQaFn,
+  type AskExpensesResult,
+} from '../services/expense-qa.service.js';
 
 export type ExpenseParserFn = (rawText: string) => Promise<ParsedExpenseResult>;
 
@@ -49,7 +56,9 @@ export function createExpensesRouter(
   db: typeof defaultDb = defaultDb,
   parseFn: ExpenseParserFn = parseExpenseFromText,
   embedRunner: EmbeddingRunner = generateEmbedding,
-  modelAuditRunner: ModelAuditRunner = auditWithModel
+  modelAuditRunner: ModelAuditRunner = auditWithModel,
+  qaFn: ExpenseQaFn = (userId: number, question: string) =>
+    askExpensesWithTools(db, userId, question)
 ): Router {
   const router = Router();
   //this ensures all endpoints require a valid JWT
@@ -327,6 +336,33 @@ export function createExpensesRouter(
       matchedPolicies: auditResult.matchedPolicies ?? [],
     });
   });
+
+  //POST /ask
+  router.post(
+    '/ask',
+    validateSchema(askExpenseSchema),
+    async (
+      req: Request<Record<string, never>, unknown, AskExpenseSchema>,
+      res: Response
+    ) => {
+      if (!req.user) return res.status(401).json({ error: 'Unauthorised' });
+      let result: AskExpensesResult;
+
+      try {
+        result = await qaFn(req.user.id, req.body.question);
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'All AI Q&A providers are currently unavailable';
+        return res.status(503).json({ error: message });
+      }
+
+      return res.status(200).json({
+        data: result,
+      });
+    }
+  );
 
   return router;
 }

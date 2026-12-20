@@ -17,6 +17,7 @@ import {
   auditWithModel,
   type ModelAuditRunner,
 } from './services/policy-audit.service.js';
+import type { ExpenseQaFn } from './services/expense-qa.service.js';
 
 /*Creates your Express application instance
  *(the central object where you attach middleware and routes).
@@ -28,7 +29,8 @@ export function createApp(
   db: typeof defaultDb = defaultDb,
   parserFn: ExpenseParserFn = parseExpenseFromText,
   embedRunner: EmbeddingRunner = generateEmbedding,
-  modelAuditRunner: ModelAuditRunner = auditWithModel
+  modelAuditRunner: ModelAuditRunner = auditWithModel,
+  qaFn?: ExpenseQaFn
 ): Express {
   const app = express();
 
@@ -49,7 +51,7 @@ export function createApp(
 
   app.use(
     '/expenses',
-    createExpensesRouter(db, parserFn, embedRunner, modelAuditRunner)
+    createExpensesRouter(db, parserFn, embedRunner, modelAuditRunner, qaFn)
   );
   app.use('/policies', createPoliciesRouter(db, embedRunner));
   app.use('/auth', authRouter);
