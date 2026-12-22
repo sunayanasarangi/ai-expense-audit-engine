@@ -8,6 +8,9 @@ export const AllowedCategories = [
   'Other',
 ] as const;
 
+export type AiProviderName =
+  'gemini-3.5-flash-lite' | 'groq-openai/gpt-oss-120b';
+
 export const EXPECTED_EMBEDDING_DIMENSIONS = 768;
 
 export const EXPENSE_SYSTEM_PROMPT = `You are an expert receipt and expense extraction engine.

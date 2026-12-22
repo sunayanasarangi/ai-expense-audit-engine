@@ -8,10 +8,10 @@ import {
   type CreateExpenseInput,
 } from '../schemas/expense.schema.js';
 
-import { EXPENSE_SYSTEM_PROMPT } from '../shared/constants.js';
-
-export type AiProviderName =
-  'gemini-3.5-flash-lite' | 'groq-openai/gpt-oss-120b';
+import {
+  type AiProviderName,
+  EXPENSE_SYSTEM_PROMPT,
+} from '../shared/constants.js';
 
 export interface ParsedExpenseResult {
   data: CreateExpenseInput;
@@ -21,7 +21,6 @@ export interface ParsedExpenseResult {
 
 export async function extractWithModel(
   provider: AiProviderName,
-  //model: LanguageModel,
   rawText: string
 ): Promise<CreateExpenseInput> {
   const model =
@@ -47,7 +46,6 @@ export async function extractWithModel(
 
 export type ModelExtractorFunction = (
   provider: AiProviderName,
-  //model: LanguageModel,
   rawText: string
 ) => Promise<CreateExpenseInput>;
 
@@ -56,7 +54,6 @@ export async function parseExpenseFromText(
   runner: ModelExtractorFunction = extractWithModel
 ): Promise<ParsedExpenseResult> {
   try {
-    //const data = await runner(google('gemini-3.5-flash-lite'), rawText);
     const data = await runner('gemini-3.5-flash-lite', rawText);
     return {
       data,

@@ -6,7 +6,11 @@ import { groq } from '@ai-sdk/groq';
 
 import { db as defaultDB } from '../db/index.js';
 import { expensesTable } from '../db/schema.js';
-import { AllowedCategories, QA_SYSTEM_PROMPT } from '../shared/constants.js';
+import {
+  type AiProviderName,
+  AllowedCategories,
+  QA_SYSTEM_PROMPT,
+} from '../shared/constants.js';
 
 export type AskExpensesResult = {
   answer: string;
@@ -14,9 +18,6 @@ export type AskExpensesResult = {
   provider: AiProviderName;
   fallbackTriggered: boolean;
 };
-
-export type AiProviderName =
-  'gemini-3.5-flash-lite' | 'groq-openai/gpt-oss-120b';
 
 export type ModelQaRunner = (
   provider: AiProviderName,

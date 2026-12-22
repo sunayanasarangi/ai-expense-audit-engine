@@ -11,14 +11,12 @@ import { policiesTable } from '../db/schema.js';
 import { generateText, Output } from 'ai';
 import { google } from '@ai-sdk/google';
 import { groq } from '@ai-sdk/groq';
+import { type AiProviderName } from '../shared/constants.js';
 
 const aiAuditResponseSchema = z.object({
   status: z.enum(['approved', 'flagged']),
   notes: z.string().nullable(),
 });
-
-export type AiProviderName =
-  'gemini-3.5-flash-lite' | 'groq-openai/gpt-oss-120b';
 
 export type AiAuditVerdict = z.infer<typeof aiAuditResponseSchema>;
 
