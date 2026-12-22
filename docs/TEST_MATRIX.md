@@ -1,6 +1,6 @@
 # Project Test Matrix (`ai-expense-audit-engine`)
 
-> **Running Reference:** Maintained across every milestone to map implemented features, edge cases, and automated `node:test` coverage (**48 passing tests**).
+> **Running Reference:** Maintained across every milestone to map implemented features, edge cases, automated `node:test` coverage (**48 passing tests**), and live Postman smoke verifications.
 
 ---
 
@@ -24,8 +24,8 @@
 
 ## 3. AI Natural-Language Expense Extraction & Failover (Week 4)
 
-- **[Covered] Natural-Language Parsing (`POST /expenses/parse`):** Raw text like `"Team dinner 45"` extracts structured `{ title, amount, category, date, merchant, notes }`; `save: false` previews without DB insert (`200 OK`), while `save: true` persists and audits (`201 Created`).
-- **[Covered] Primary-to-Secondary AI Failover (`Gemini -> Groq`):** When Gemini throws a `429` rate limit or network error, `parseExpenseFromText` automatically fails over to Groq and sets `fallbackTriggered: true`.
+- **[Covered] Natural-Language Parsing (`POST /expenses/parse`):** Raw text like `"Team dinner 45"` extracts structured `{ title, amount, category, date, merchant, notes }` with 10-character `YYYY-MM-DD` date normalization; `save: false` previews without DB insert (`200 OK`), while `save: true` persists and audits (`201 Created`).
+- **[Covered] Primary-to-Secondary AI Failover (`Gemini -> Groq`):** When Gemini throws a `429` rate limit or network error, `parseExpenseFromText` automatically fails over to Groq via `extractWithModel` (`groq-openai/gpt-oss-120b` -> `groq('openai/gpt-oss-120b')`) and sets `fallbackTriggered: true`.
 - **[Covered] Total Extraction Outage (`503`):** When _both_ Gemini and Groq fail during extraction, the API returns `503 Service Unavailable`.
 
 ---
@@ -45,9 +45,9 @@
 - **[Covered] Semantic Policy Retrieval Without Cross-Category False Positives:**
   - _Scenario:_ `UserA` submits `"Uber ride to airport"` for `$120` under `category: 'Other'`.
   - _Verification:_ `pgvector` (`cosineDistance`) retrieves `'Transportation'` (`$150` cap) as top match and `'Food'` (`$50` cap) as secondary neighbor. Filtering deterministic numeric checks to `idx === 0 || p.category === expense.category` approves `$120` without false-flagging against `'Food'`.
-- **[Covered] Qualitative AI Compliance Flagging (`ModelAuditRunner`):**
+- **[Covered] Qualitative AI Compliance Flagging (`ModelAuditRunner` / `auditWithModel`):**
   - _Scenario:_ `UserA` submits `"Client dinner with cocktails"` (`$40` under `$50` `Food` cap, `merchant: 'Bistro'`).
-  - _Verification:_ Passes deterministic numeric/receipt rules, then LLM compliance review flags `"Alcoholic beverages are non-reimbursable"` (`auditStatus: 'flagged'`).
+  - _Verification:_ Passes deterministic numeric/receipt rules, then LLM compliance review (`auditWithModel` mapping `AiProviderName` to `gemini-3.5-flash-lite` / `groq('openai/gpt-oss-120b')`) flags `"Alcoholic beverages are non-reimbursable"` (`auditStatus: 'flagged'`).
 - **[Covered] Graceful Degradation on Double AI Audit Outage (`AUDIT_OUTAGE`):**
   - _Scenario:_ Both Gemini and Groq throw an error during audit on a `$90` `Food` expense (`maxAmount: 50`).
   - _Verification:_ Unlike `POST /expenses/parse` (`503`), the audit engine catches the AI outage, saves the expense (`201 Created`), and still flags the deterministic `$50.00` cap violation.
@@ -56,13 +56,28 @@
 
 ---
 
-## 6. Tool-Calling Expense Q&A & Failover (`POST /expenses/ask`)
+## 6. Tool-Calling Expense Q&A & Failover (`POST /expenses/ask`) (Week 6 · Days 1–2)
 
-- **[Covered] Authentication & Input Validation:** Unauthenticated calls to `POST /expenses/ask` return `401 Unauthorized`; whitespace-only questions (`question: ' '`) return `400 Bad Request`.
+- **[Covered] Authentication & Input Validation:** Unauthenticated calls to `POST /expenses/ask` return `401 Unauthorized`; whitespace-only or `< 3` char questions (`question: ' '`) fail `askExpenseSchema` with `400 Bad Request`.
 - **[Covered] Grounded Primary-Provider Response (`gemini-3.5-flash-lite`):** Returns `200 OK` with `provider: 'gemini-3.5-flash-lite'`, `fallbackTriggered: false`, and `toolsUsed: ['getMonthlySpendByCategory']`, injecting runtime `Current date: YYYY-MM-DD.` into `system`.
-- **[Covered] Provider Failover (`Gemini -> Groq`):** On primary `429` error (`FAILOVER_TEST`), fails over sequentially to `'groq-openai/gpt-oss-120b'` with `fallbackTriggered: true` and `toolsUsed: ['searchTransactions']`.
+- **[Covered] Provider Failover (`Gemini -> Groq`):** On primary `429` error (`FAILOVER_TEST`), fails over sequentially to `'groq-openai/gpt-oss-120b'` (`groq('openai/gpt-oss-120b')`) with `fallbackTriggered: true` and `toolsUsed: ['searchTransactions']`.
 - **[Covered] Dual-Provider Q&A Outage (`503`):** When both providers fail (`QA_OUTAGE`), returns `503 Service Unavailable` with error `'All AI Q&A providers are currently unavailable'`.
 - **[Covered] Drizzle Tool Execution & Tenant Isolation (`createExpenseTools`):**
   - `getMonthlySpendByCategory({ year: 2026, month: 12 })` sums `UserA`'s `Food` spend (`50`) and excludes `UserB`'s `900`.
   - `searchTransactions` matches `UserA`'s merchant case-insensitively (`'mac'` -> `1` match, `amount: 50`) and excludes `UserB`'s `'Magestic'` (`[]`).
   - `compareMonths` performs point-to-point comparison (`2026-10` vs `2026-12` skips `2026-11`, returning `difference: 30`), defaults empty months (`2026-11`) to `{ total: 0, count: 0 }`, and preserves negative signed deltas (`difference: -50`).
+
+---
+
+## 7. Live Postman Smoke Verification (`POST /expenses/ask` — Week 6 · Day 2)
+
+> Executed manually against `npm run dev` (`tsx --env-file-if-exists=.env --watch src/index.ts`) with live free-tier `GOOGLE_GENERATIVE_AI_API_KEY` credentials (kept outside offline `npm test`).
+
+- **[Verified] Auth Setup & Seeded Non-Adjacent Months:** Registered & logged in `SmokeUser` (`POST /auth/register` -> `201`, `POST /auth/login` -> `200` JWT) and seeded `2026-10-15` (`Transportation`, `$20`, `'Metro Rail'`) and `2026-12-10` (`Food`, `$50`, `'MacDonalds'`), leaving `2026-11` empty.
+- **[Verified] Single-Month Category Spend (`getMonthlySpendByCategory`):** Prompt `"How much did I spend by category in December 2026?"` invoked `toolsUsed: ["getMonthlySpendByCategory"]` (`provider: "gemini-3.5-flash-lite"`, `fallbackTriggered: false`) and grounded the answer on `$50.00` in `Food`.
+- **[Verified] Merchant Keyword Lookup (`searchTransactions`):** Prompt `"Find my MacDonalds transactions"` invoked `toolsUsed: ["searchTransactions"]` and returned the `2026-12-10` `MacDonalds` (`$50.00`, `Food`) transaction.
+- **[Verified] Point-to-Point Month Comparison (`compareMonths` — Non-Adjacent & Empty Month):**
+  - Prompt `"Compare my total spending between 2026-10 and 2026-12."` invoked `toolsUsed: ["compareMonths"]`, skipped `2026-11`, and reported the `$30` increase (`$20` -> `$50`).
+  - Prompt `"Compare my total spending between 2026-12 and 2026-11."` invoked `toolsUsed: ["compareMonths"]`, returned `$0` across `0` transactions for `2026-11` vs. `$50` across `1` transaction for `2026-12`, and accurately explained the `$50` chronological increase from November to December.
+    Test_matrix.md
+    Displaying Test_matrix.md.
